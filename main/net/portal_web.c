@@ -2,6 +2,7 @@
 
 #include "net_portal.h"
 #include "voice_settings.h"
+#include "weather_settings.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -89,11 +90,14 @@ scan_aps_json(const char *own_ssid)
 // ESP-IDF extracts the complete encoded field. Apply the destination limit
 // after decoding, since each original byte can occupy three encoded bytes.
 static bool
-form_field(const char *body, const char *name, char *out, size_t cap)
+form_field(const char *body, const char *name, char *out, size_t cap, bool *present)
 {
     char encoded[3 * (VOICE_URL_CAP - 1) + 1];
     out[0] = '\0';
     esp_err_t err = httpd_query_key_value(body, name, encoded, sizeof(encoded));
+    if (present) {
+        *present = err == ESP_OK;
+    }
     if (err != ESP_OK) {
         return err == ESP_ERR_NOT_FOUND;
     }
@@ -118,6 +122,59 @@ form_field(const char *body, const char *name, char *out, size_t cap)
     }
     out[len] = '\0';
     return true;
+}
+
+static bool
+form_threshold(const char *text, int min, int max, int disabled, int *out)
+{
+    if (!text[0]) {
+        *out = disabled;
+        return true;
+    }
+    char *end;
+    long  value = strtol(text, &end, 10);
+    if (isspace((unsigned char)text[0]) || end == text || *end || value < min || value > max) {
+        return false;
+    }
+    *out = (int)value;
+    return true;
+}
+
+static bool
+weather_form(const char *body, weather_settings_t *settings, bool *update)
+{
+    char rain[16], temp[16], humidity[16];
+    bool has_city, has_rain, has_temp, has_humidity;
+    if (!form_field(body, "city", settings->city, sizeof(settings->city), &has_city)
+        || !form_field(body, "rain_percent", rain, sizeof(rain), &has_rain)
+        || !form_field(body, "temperature_high_c", temp, sizeof(temp), &has_temp)
+        || !form_field(body, "humidity_high_percent", humidity, sizeof(humidity), &has_humidity))
+    {
+        return false;
+    }
+
+    // Legacy and unhydrated forms omit the group; an enabled form sends all four, even blanks.
+    *update = has_city || has_rain || has_temp || has_humidity;
+    if (!*update) {
+        return true;
+    }
+    int rain_value, temp_value, humidity_value;
+    if (!(has_city && has_rain && has_temp && has_humidity) || !form_threshold(rain, 1, 100, 0, &rain_value)
+        || !form_threshold(temp, -40, 85, WEATHER_TEMP_DISABLED, &temp_value)
+        || !form_threshold(humidity, 1, 100, 0, &humidity_value))
+    {
+        return false;
+    }
+    settings->rain_percent = (uint8_t)rain_value;
+    settings->temperature_high_c = (int16_t)temp_value;
+    settings->humidity_high_percent = (uint8_t)humidity_value;
+    return weather_settings_validate(settings) == ESP_OK;
+}
+
+static bool
+add_threshold(cJSON *root, const char *key, int value, int disabled)
+{
+    return (value == disabled ? cJSON_AddNullToObject(root, key) : cJSON_AddNumberToObject(root, key, value)) != NULL;
 }
 
 static esp_err_t
@@ -145,6 +202,12 @@ state_get(httpd_req_t *req)
         memset(&settings, 0, sizeof(settings));
     }
 
+    weather_settings_t weather;
+    esp_err_t          weather_err = weather_settings_load(&weather);
+    if (weather_err != ESP_OK) {
+        ESP_LOGW(log_tag, "cannot load saved weather settings: %s", esp_err_to_name(weather_err));
+    }
+
     cJSON *root = cJSON_CreateObject();
     cJSON *aps = root ? scan_aps_json(own) : NULL;
     if (!root || !aps || !cJSON_AddItemToObject(root, "aps", aps)) {
@@ -154,6 +217,12 @@ state_get(httpd_req_t *req)
     }
     bool ok = cJSON_AddStringToObject(root, "voice_url", settings.info_url)
               && cJSON_AddStringToObject(root, "ap_ssid", own) && cJSON_AddStringToObject(root, "ap_url", NET_AP_URL);
+    if (ok && weather_err == ESP_OK) {
+        ok = cJSON_AddStringToObject(root, "city", weather.city)
+             && add_threshold(root, "rain_percent", weather.rain_percent, 0)
+             && add_threshold(root, "temperature_high_c", weather.temperature_high_c, WEATHER_TEMP_DISABLED)
+             && add_threshold(root, "humidity_high_percent", weather.humidity_high_percent, 0);
+    }
     if (!ok) {
         cJSON_Delete(root);
         return httpd_resp_send_500(req);
@@ -219,11 +288,15 @@ save_post(httpd_req_t *req)
     }
     body[total] = '\0';
 
-    char             ssid[33], manual[33], pass[65];
-    voice_settings_t settings = {.followup = 1};
-    bool valid = !memchr(body, 0, total) && form_field(body, "ssid", ssid, sizeof(ssid))
-                 && form_field(body, "ssid2", manual, sizeof(manual)) && form_field(body, "pass", pass, sizeof(pass))
-                 && form_field(body, "voice_url", settings.info_url, sizeof(settings.info_url));
+    char               ssid[33], manual[33], pass[65];
+    voice_settings_t   settings = {.followup = 1};
+    weather_settings_t weather = {0};
+    bool               update_weather = false;
+    bool               valid = !memchr(body, 0, total) && form_field(body, "ssid", ssid, sizeof(ssid), NULL)
+                               && form_field(body, "ssid2", manual, sizeof(manual), NULL)
+                               && form_field(body, "pass", pass, sizeof(pass), NULL)
+                               && form_field(body, "voice_url", settings.info_url, sizeof(settings.info_url), NULL);
+    bool               valid_weather = valid && weather_form(body, &weather, &update_weather);
     free(body);
     if (!valid) {
         return reply(req, "表单无效", "请检查 WiFi 名称、密码和语音地址的长度后重试。", false);
@@ -242,6 +315,13 @@ save_post(httpd_req_t *req)
                      false);
     }
 
+    if (!valid_weather) {
+        return reply(req, "天气设置无效",
+                     "天气字段请一并提交，均可留空。城市名最多 63 字节；降水概率和湿度请输入 1～100 的整数，"
+                     "室内温度请输入 -40～85 的整数。",
+                     false);
+    }
+
     nvs_handle_t h;
     if (nvs_open("wifi", NVS_READWRITE, &h) != ESP_OK) {
         return httpd_resp_send_500(req);
@@ -255,6 +335,9 @@ save_post(httpd_req_t *req)
     }
     if (err == ESP_OK) {
         err = voice_settings_store(h, &settings);
+    }
+    if (err == ESP_OK && update_weather) {
+        err = weather_settings_store(h, &weather);
     }
     if (err == ESP_OK) {
         err = nvs_commit(h);

@@ -370,6 +370,17 @@ epd_text_w(const aafont *f, const char *s)
     return w;
 }
 
+bool
+epd_text_has_glyphs(const aafont *f, const char *s)
+{
+    while (*s) {
+        if (!glyph_of(f, utf8_next(&s))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void
 epd_refresh(void)
 {

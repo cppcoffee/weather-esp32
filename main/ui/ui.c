@@ -61,6 +61,7 @@ static struct {
     bool             voice_known;
     ui_status_t      application;
     unsigned         attempt;
+    unsigned         alerts;
 } status_display;
 
 static struct {
@@ -82,7 +83,6 @@ static struct {
 static struct {
     weather_hour_t cache[WEATHER_HOURS];
     bool           available;
-    bool           discontinuous;
     int            start;
 } hourly_display;
 
@@ -194,6 +194,10 @@ today_hint(const weather_t *w)
 static void
 draw_city(const char *city)
 {
+    // Do not silently omit missing glyphs and display a different city name.
+    if (!epd_text_has_glyphs(&font_mid, city)) {
+        city = "天气城市";
+    }
     char   label[sizeof(weather_header.city) + 4];
     size_t length = strnlen(city, sizeof(weather_header.city));
     memcpy(label, city, length);
@@ -319,7 +323,10 @@ selected_status(char *buf, size_t size)
         case VOICE_STATE_CONNECTING:
             return "语音连接";
         case VOICE_STATE_OFFLINE:
-            return "无网络";
+            if (!status_display.alerts) {
+                return "无网络";
+            }
+            break;
         case VOICE_STATE_ACTIVATION:
             return "等待激活";
         case VOICE_STATE_LISTENING:
@@ -334,9 +341,28 @@ selected_status(char *buf, size_t size)
             break;
         }
     }
-    if (status_display.application == UI_STATUS_CONNECTING || status_display.application == UI_STATUS_FETCHING
-        || status_display.application == UI_STATUS_RETRY)
-    {
+    if (status_display.application == UI_STATUS_CONNECTING || status_display.application == UI_STATUS_FETCHING) {
+        return status_text(status_display.application, status_display.attempt, buf, size);
+    }
+    switch (status_display.alerts) {
+    case UI_ALERT_RAIN:
+        return "降水提醒";
+    case UI_ALERT_HEAT:
+        return "室温偏高";
+    case UI_ALERT_HUMIDITY:
+        return "湿度偏高";
+    case UI_ALERT_HEAT | UI_ALERT_HUMIDITY:
+        return "温湿偏高";
+    case UI_ALERT_RAIN | UI_ALERT_HEAT:
+        return "降水高温";
+    case UI_ALERT_RAIN | UI_ALERT_HUMIDITY:
+        return "降水高湿";
+    case UI_ALERT_RAIN | UI_ALERT_HEAT | UI_ALERT_HUMIDITY:
+        return "降水高温湿";
+    default:
+        break;
+    }
+    if (status_display.application == UI_STATUS_RETRY) {
         return status_text(status_display.application, status_display.attempt, buf, size);
     }
     if (status_display.voice_known) {
@@ -390,6 +416,22 @@ ui_update_status(ui_status_t status, unsigned attempt)
         return false;
     }
     if (strcmp(old_status, selected_status(buf, sizeof(buf))) == 0) {
+        return false;
+    }
+    draw_status();
+    return true;
+}
+
+bool
+ui_update_alerts(unsigned alerts)
+{
+    if (alerts == status_display.alerts) {
+        return false;
+    }
+    char old_status[24], buf[24];
+    snprintf(old_status, sizeof(old_status), "%s", selected_status(buf, sizeof(buf)));
+    status_display.alerts = alerts;
+    if (!clock_display.visible || strcmp(old_status, selected_status(buf, sizeof(buf))) == 0) {
         return false;
     }
     draw_status();
@@ -603,41 +645,14 @@ ui_set_forecast_stamp(const forecast_stamp_t *stamp)
 }
 
 static int
-date_key(const struct tm *local)
-{
-    return (local->tm_year + 1900) * 10000 + (local->tm_mon + 1) * 100 + local->tm_mday;
-}
-
-static int
 select_hourly_start(time_t now)
 {
-    struct tm local;
-    if (!hourly_display.available || !clock_display.local_time || !clock_is_known(now)
-        || hourly_display.cache[0].date == 0 || !local_time_tm(now, &local))
-    {
+    if (!hourly_display.available || !clock_display.local_time || !clock_is_known(now)) {
         return 0;
     }
-    int     date = date_key(&local);
-    int64_t current = (int64_t)date * 24 + local.tm_hour;
-    // Keep repeated or skipped DST hours in API order when the fetch timestamp
-    // anchors the first row. The device only has the last reported UTC offset.
-    if (hourly_display.discontinuous && forecast_display.stamp_set && forecast_display.stamp.fetched_at) {
-        struct tm fetched;
-        if (local_time_tm(forecast_display.stamp.fetched_at, &fetched)
-            && date_key(&fetched) == hourly_display.cache[0].date && fetched.tm_hour == hourly_display.cache[0].hour)
-        {
-            double hours =
-                (difftime(now, forecast_display.stamp.fetched_at) + fetched.tm_min * 60 + fetched.tm_sec) / 3600;
-            return hours <= 0 ? 0 : hours >= WEATHER_HOURS ? WEATHER_HOURS : (int)hours;
-        }
-    }
-    for (int i = 0; i < WEATHER_HOURS; i++) {
-        int64_t hour = (int64_t)hourly_display.cache[i].date * 24 + hourly_display.cache[i].hour;
-        if (hour >= current) {
-            return i;
-        }
-    }
-    return WEATHER_HOURS;
+    time_t fetched_at = forecast_display.stamp_set ? forecast_display.stamp.fetched_at : 0;
+    int    start = weather_hour_index(hourly_display.cache, clock_display.utc_offset, fetched_at, now);
+    return start < 0 ? 0 : start;
 }
 
 bool
@@ -872,17 +887,8 @@ ui_draw_hourly(const weather_t *w, const sensor_reading_t *sensor)
     epd_clear(EPD_WHITE);
     forecast_display.daily_page = false;
     hourly_display.available = w && w->ok;
-    hourly_display.discontinuous = false;
     if (hourly_display.available) {
         memcpy(hourly_display.cache, w->hours, sizeof(hourly_display.cache));
-        for (int i = 1; i < WEATHER_HOURS; i++) {
-            const weather_hour_t *before = &hourly_display.cache[i - 1], *after = &hourly_display.cache[i];
-            if (before->date == after->date ? after->hour != before->hour + 1 : before->hour != 23 || after->hour != 0)
-            {
-                hourly_display.discontinuous = true;
-                break;
-            }
-        }
     }
     draw_header(w, "未来10小时");
     hourly_display.start = select_hourly_start(time(NULL));

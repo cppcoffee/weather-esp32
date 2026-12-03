@@ -23,6 +23,7 @@ summary, button { cursor: pointer; }
 details { margin: .25rem 0 .75rem; }
 summary { padding: .5rem 0; }
 section { margin-top: 1.125rem; padding-top: .875rem; border-top: 1px solid var(--rule); }
+#weather-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
 input, select { display: block; width: 100%; min-width: 0; min-height: 2.75rem; margin-top: .25rem; padding: .5rem .65rem; border: 1px solid var(--line); border-radius: .375rem; background: var(--field); color: var(--ink); font: inherit; }
 input::placeholder { color: var(--muted); }
 .password { align-items: end; }
@@ -74,6 +75,23 @@ footer { margin-top: 1.25rem; }
                 <input type="url" name="voice_url" id="voice-url" required maxlength="255" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="voice-url-help">
                 <p class="hint" id="voice-url-help">填写服务电脑的局域网地址，例如 <code>http://192.168.1.2:8000/xiaozhi/ota/</code></p>
             </section>
+            <section aria-labelledby="weather-title">
+                <h2 id="weather-title">天气设置（可选）</h2>
+                <p class="hint" id="weather-status" role="status">正在读取天气设置…</p>
+                <fieldset id="weather-fields" disabled>
+                    <label for="city">城市</label>
+                    <input type="text" name="city" id="city" maxlength="63" aria-describedby="city-help">
+                    <p class="hint" id="city-help">最多 63 字节（UTF-8）。留空则联网后通过 IP 自动定位；填写城市则联网后查询。</p>
+                    <label for="rain-percent">降水概率提醒阈值（%）</label>
+                    <input type="number" name="rain_percent" id="rain-percent" min="1" max="100" step="1" aria-describedby="rain-help">
+                    <p class="hint" id="rain-help">根据接下来 3 个逐时预报点的降水概率判断；留空关闭。</p>
+                    <label for="temperature-high-c">室内高温提醒阈值（°C）</label>
+                    <input type="number" name="temperature_high_c" id="temperature-high-c" min="-40" max="85" step="1" aria-describedby="indoor-help">
+                    <label for="humidity-high-percent">室内高湿提醒阈值（%）</label>
+                    <input type="number" name="humidity_high_percent" id="humidity-high-percent" min="1" max="100" step="1" aria-describedby="indoor-help">
+                    <p class="hint" id="indoor-help">室内传感器约每 10 分钟采样一次；温湿度阈值留空关闭。</p>
+                </fieldset>
+            </section>
             <button class="save" type="submit">保存并连接</button>
         </form>
         <footer id="ap-footer"></footer>
@@ -82,6 +100,9 @@ footer { margin-top: 1.25rem; }
 var ssidEl = document.getElementById('ssid');
 var rescanBtn = document.getElementById('rescan');
 var voiceUrlEl = document.getElementById('voice-url');
+var weatherGroup = document.getElementById('weather-fields');
+var weatherFields = Array.from(weatherGroup.elements);
+var weatherStatus = document.getElementById('weather-status');
 var footerEl = document.getElementById('ap-footer');
 var password = document.getElementById('pw');
 var eye = document.getElementById('eye');
@@ -94,9 +115,17 @@ eye.onclick = function () {
     eye.setAttribute('aria-label', reveal ? '隐藏密码' : '显示密码');
 };
 
+weatherGroup.form.addEventListener('submit', function () {
+    if (weatherGroup.disabled) return;
+    weatherFields.forEach(function (field) {
+        if (field.type === 'number' && field.value) field.value = field.valueAsNumber;
+    });
+});
+
 function loadState(keepUrl) {
     rescanBtn.disabled = true;
     rescanBtn.textContent = '扫描中…';
+    if (weatherGroup.disabled) weatherStatus.textContent = '正在读取天气设置…';
     fetch('/api/state', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (d) {
         ssidEl.length = 0;
         var aps = d.aps || [];
@@ -108,6 +137,16 @@ function loadState(keepUrl) {
             aps.forEach(function (name, idx) { ssidEl.add(new Option(name, name, idx === 0, idx === 0)); });
         }
         if (!keepUrl && !voiceUrlEl.value && d.voice_url) voiceUrlEl.value = d.voice_url;
+        if (weatherGroup.disabled && weatherFields.every(function (field) {
+            return Object.prototype.hasOwnProperty.call(d, field.name);
+        })) {
+            weatherFields.forEach(function (field) {
+                var value = d[field.name];
+                field.value = value == null ? '' : value;
+            });
+            weatherGroup.disabled = false;
+            weatherStatus.hidden = true;
+        }
         if (d.ap_ssid && d.ap_url) footerEl.textContent = d.ap_ssid + ' · ' + d.ap_url;
     }).catch(function () {
         ssidEl.length = 0;
@@ -115,6 +154,7 @@ function loadState(keepUrl) {
         err.disabled = true;
         ssidEl.add(err);
     }).finally(function () {
+        if (weatherGroup.disabled) weatherStatus.textContent = '未能读取天气设置。可重新扫描重试；保存时会保留原有天气设置。';
         rescanBtn.disabled = false;
         rescanBtn.textContent = '重新扫描';
     });

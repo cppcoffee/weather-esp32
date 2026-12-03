@@ -24,6 +24,9 @@
 #include "voice_feedback.h"
 #include "weather.h"
 
+#include <math.h>
+#include <string.h>
+
 #if CONFIG_SPIRAM_MODE_OCT
 _Static_assert(VOICE_LED_GPIO < 33 || VOICE_LED_GPIO > 37,
                "VOICE_LED_GPIO overlaps GPIO33-37 reserved for octal PSRAM");
@@ -60,24 +63,25 @@ enum app_phase {
 
 // Everything the button handlers need to repaint the current page.
 struct app_state {
-    weather_t        w;     // result of the last update; w.ok is false before the first success
-    weather_t        shown; // last good forecast, kept because weather_update resets w
-                            // on failure
-    forecast_stamp_t stamp;
-    sensor_reading_t sensor;
-    battery_status_t battery;
-    bool             have_weather;
-    bool             retrying;
-    unsigned         retry_attempt;
-    unsigned         retry_delay;
-    ui_status_t      status;
-    unsigned         status_attempt;
-    enum app_view    view;
-    enum app_phase   phase;
-    bool             boot_wait_done;
-    unsigned         connect_attempt;
-    bool             network_busy;
-    bool             deferred_hold;
+    weather_t          w;     // result of the last update; w.ok is false before the first success
+    weather_t          shown; // last good forecast, kept because weather_update resets w
+                              // on failure
+    forecast_stamp_t   stamp;
+    weather_settings_t weather_settings;
+    sensor_reading_t   sensor;
+    battery_status_t   battery;
+    bool               have_weather;
+    bool               retrying;
+    unsigned           retry_attempt;
+    unsigned           retry_delay;
+    ui_status_t        status;
+    unsigned           status_attempt;
+    enum app_view      view;
+    enum app_phase     phase;
+    bool               boot_wait_done;
+    unsigned           connect_attempt;
+    bool               network_busy;
+    bool               deferred_hold;
 };
 
 static const char       *log_tag = "app";
@@ -132,9 +136,11 @@ init_voice_led(void)
 enum app_button {
     APP_BUTTON_TAP,
     APP_BUTTON_HOLD,
+    APP_PAGE_DAILY,
+    APP_PAGE_HOURLY,
 };
 
-static void
+static bool
 enqueue_button(enum app_button event)
 {
     if (event == APP_BUTTON_HOLD) {
@@ -142,8 +148,26 @@ enqueue_button(enum app_button event)
         // yet.
         xQueueReset(button_event_queue);
     }
-    xQueueSend(button_event_queue, &event, 0);
+    if (xQueueSend(button_event_queue, &event, 0) != pdTRUE) {
+        return false;
+    }
     notify_clock_task();
+    return true;
+}
+
+bool
+app_queue_display_page(device_page_t page)
+{
+    switch (page) {
+    case DEVICE_PAGE_DAILY:
+        return enqueue_button(APP_PAGE_DAILY);
+    case DEVICE_PAGE_HOURLY:
+        return enqueue_button(APP_PAGE_HOURLY);
+    case DEVICE_PAGE_NEXT:
+        return enqueue_button(APP_BUTTON_TAP);
+    default:
+        return false;
+    }
 }
 
 static void
@@ -188,6 +212,31 @@ current_weather(const struct app_state *app)
     return (app->have_weather || app->shown.tz_known) ? &app->shown : NULL;
 }
 
+static bool
+update_weather_alerts(const struct app_state *app)
+{
+    const weather_settings_t *settings = &app->weather_settings;
+    const sensor_reading_t   *sensor = &app->sensor;
+    unsigned                  alerts = 0;
+    if (settings->rain_percent && app->have_weather
+        && weather_rain_alert(&app->shown, app->stamp, settings->rain_percent, net_synchronized_time(),
+                              esp_timer_get_time()))
+    {
+        alerts |= UI_ALERT_RAIN;
+    }
+    if (sensor->valid && settings->temperature_high_c != WEATHER_TEMP_DISABLED && isfinite(sensor->temperature_c)
+        && sensor->temperature_c >= settings->temperature_high_c)
+    {
+        alerts |= UI_ALERT_HEAT;
+    }
+    if (sensor->valid && settings->humidity_high_percent && isfinite(sensor->humidity_percent)
+        && sensor->humidity_percent <= 100 && sensor->humidity_percent >= settings->humidity_high_percent)
+    {
+        alerts |= UI_ALERT_HUMIDITY;
+    }
+    return ui_update_alerts(alerts);
+}
+
 static void
 draw_page(const struct app_state *app)
 {
@@ -202,6 +251,7 @@ draw_page(const struct app_state *app)
         ui_draw_retry(app->retry_attempt, app->retry_delay);
     }
     ui_draw_status(app->status, app->status_attempt);
+    update_weather_alerts(app);
     const char *page =
         app->have_weather ? (app->view == VIEW_HOURLY ? "hourly" : "daily") : (app->retrying ? "retry" : "placeholder");
     device_mcp_publish_display_page(page);
@@ -222,12 +272,19 @@ set_status(struct app_state *app, ui_status_t status, unsigned attempt, bool sho
     xSemaphoreGive(display_lock);
 }
 
-static void
-switch_page(struct app_state *app)
+static bool
+switch_page(struct app_state *app, enum app_button event)
 {
-    app->view = app->view == VIEW_DAILY ? VIEW_HOURLY : VIEW_DAILY;
+    enum app_view target = event == APP_PAGE_DAILY    ? VIEW_DAILY
+                           : event == APP_PAGE_HOURLY ? VIEW_HOURLY
+                                                      : (app->view == VIEW_DAILY ? VIEW_HOURLY : VIEW_DAILY);
+    if (target == app->view) {
+        return false;
+    }
+    app->view = target;
     draw_page(app);
     epd_refresh_page_switch();
+    return true;
 }
 
 static void
@@ -307,18 +364,20 @@ clock_task(void *arg)
         bool            battery_changed = ui_update_battery(&app->battery);
         bool            voice_changed = ui_update_voice(&feedback);
         bool            clock_changed = ui_update_clock();
+        bool            alert_changed = update_weather_alerts(app);
         bool            switched = false;
         enum app_button event;
         if (app->network_busy && !app->deferred_hold && xQueueReceive(button_event_queue, &event, 0) == pdTRUE) {
             if (event == APP_BUTTON_HOLD) {
                 app->deferred_hold = true;
             } else {
-                switch_page(app);
-                switched = true;
+                switched = switch_page(app, event);
             }
         }
 
-        if (!switched && (clock_changed || voice_changed || status_changed || sensor_changed || battery_changed)) {
+        if (!switched
+            && (clock_changed || voice_changed || status_changed || sensor_changed || battery_changed || alert_changed))
+        {
             epd_refresh();
         }
 
@@ -334,6 +393,34 @@ show_portal(void)
     device_mcp_publish_display_page("portal");
     epd_refresh();
     xSemaphoreGive(display_lock);
+}
+
+static void
+load_weather_settings(struct app_state *app)
+{
+    weather_settings_t settings;
+    esp_err_t          err = weather_settings_load(&settings);
+    if (err != ESP_OK) {
+        ESP_LOGW(log_tag, "weather settings unavailable: %s", esp_err_to_name(err));
+        return;
+    }
+    xSemaphoreTake(display_lock, portMAX_DELAY);
+    if (app->have_weather && strcmp(app->weather_settings.city, settings.city) != 0) {
+        // Keep showing the last forecast, but do not alert from the old location.
+        app->stamp = device_mcp_publish_forecast(&app->shown, NULL, true);
+        ui_set_forecast_stamp(&app->stamp);
+    }
+    app->weather_settings = settings;
+    xSemaphoreGive(display_lock);
+}
+
+static void
+run_portal(struct app_state *app)
+{
+    show_portal();
+    net_portal();
+    load_weather_settings(app);
+    xQueueReset(button_event_queue);
 }
 
 // Returns true when a long hold clears the stored credentials and opens the
@@ -356,14 +443,14 @@ handle_button_event(struct app_state *app, enum app_button event)
         net_forget_creds();
         // Keep the notice readable even if the NVS erase finishes immediately.
         vTaskDelay(pdMS_TO_TICKS(RESET_NOTICE_MS));
-        show_portal();
-        net_portal();
-        xQueueReset(button_event_queue);
+        run_portal(app);
         return true;
 
     case APP_BUTTON_TAP:
+    case APP_PAGE_DAILY:
+    case APP_PAGE_HOURLY:
         xSemaphoreTake(display_lock, portMAX_DELAY);
-        switch_page(app);
+        switch_page(app, event);
         xSemaphoreGive(display_lock);
         return false;
 
@@ -451,9 +538,7 @@ run_connect_phase(struct app_state *app)
     if (!net_has_stored()) {
         voice_net_pause();
         set_status(app, UI_STATUS_CONNECTING, 0, false);
-        show_portal();
-        net_portal();
-        xQueueReset(button_event_queue);
+        run_portal(app);
         app->connect_attempt = 0;
         return;
     }
@@ -502,7 +587,7 @@ run_weather_phase(struct app_state *app)
     set_status(app, UI_STATUS_FETCHING, 0, true);
     set_network_busy(app, true);
     forecast_stamp_t fetched;
-    bool             updated = weather_update(&app->w, &fetched);
+    bool             updated = weather_update(&app->w, &fetched, &app->weather_settings);
     set_network_busy(app, false);
 
     if (app->deferred_hold) {
@@ -514,33 +599,33 @@ run_weather_phase(struct app_state *app)
     }
 
     unsigned wait_s = REFRESH_S;
+    xSemaphoreTake(display_lock, portMAX_DELAY);
     if (updated) {
-        xSemaphoreTake(display_lock, portMAX_DELAY);
         net_apply_tz(app->w.utc_offset);
-        xSemaphoreGive(display_lock);
         app->have_weather = true;
         app->retrying = false;
         app->retry_attempt = 0;
         app->retry_delay = 0;
         app->shown = app->w;
-        set_status(app, net_time_is_synced() ? UI_STATUS_UPDATED : UI_STATUS_SYNCING, 0, false);
+        app->status = net_time_is_synced() ? UI_STATUS_UPDATED : UI_STATUS_SYNCING;
+        app->status_attempt = 0;
     } else {
         if (!app->have_weather && app->w.tz_known) {
-            xSemaphoreTake(display_lock, portMAX_DELAY);
             net_apply_tz(app->w.utc_offset);
             app->shown.utc_offset = app->w.utc_offset;
             app->shown.tz_known = true;
-            xSemaphoreGive(display_lock);
         }
 
         app->retrying = true;
         app->retry_delay = retry_seconds(++app->retry_attempt);
         wait_s = app->retry_delay;
-        set_status(app, UI_STATUS_RETRY, app->retry_attempt, false);
+        app->status = UI_STATUS_RETRY;
+        app->status_attempt = app->retry_attempt;
         ESP_LOGW(log_tag, "update failed, retry #%u in %us", app->retry_attempt, app->retry_delay);
     }
 
     app->stamp = device_mcp_publish_forecast(current_weather(app), updated ? &fetched : NULL, app->retrying);
+    xSemaphoreGive(display_lock);
 
     voice_weather_end();
     start_voice();
@@ -647,6 +732,8 @@ app_main(void)
     app.view = VIEW_DAILY;
     app.status = UI_STATUS_CONNECTING;
     app.phase = APP_PHASE_CONNECT;
+    weather_settings_defaults(&app.weather_settings);
+    load_weather_settings(&app);
 
     (void)sensor_read(&app.sensor);
     device_mcp_publish_sensor(&app.sensor);

@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "weather_settings.h"
+
 #define WEATHER_DAYS           5
 #define WEATHER_HOURS          21 // the current local hour plus the next 20
 #define FORECAST_STALE_SECONDS (30 * 60)
@@ -64,9 +66,18 @@ typedef struct {
     bool              ok;
 } weather_t;
 
-// Exit-IP geolocation + five-day forecast + 21-hour data. Resets w even on
-// failure; writes fetched only on success when the caller requests acquisition
-// metadata.
-bool weather_update(weather_t *w, forecast_stamp_t *fetched);
+// Resolve the city from the settings snapshot (empty = exit IP), then fetch
+// five days and 21 hours. Single caller. Resets w even on failure; writes
+// fetched only on success when the caller requests acquisition metadata.
+bool weather_update(weather_t *w, forecast_stamp_t *fetched, const weather_settings_t *settings);
+
+// Find the row for the hour containing at. Use API order when fetched_at
+// anchors row zero; otherwise use the first local label at or after that hour.
+// Both times are UTC (zero means unknown). Returns -1 without a usable time or
+// rows, or WEATHER_HOURS if the forecast window has ended.
+int weather_hour_index(const weather_hour_t hours[WEATHER_HOURS], int utc_offset, time_t fetched_at, time_t at);
+
+// Check the next three future hourly points in a fresh forecast. Zero disables.
+bool weather_rain_alert(const weather_t *w, forecast_stamp_t stamp, unsigned threshold, time_t now, int64_t uptime_us);
 
 #endif

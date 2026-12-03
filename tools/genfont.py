@@ -22,7 +22,10 @@ def screen_chars():
     return ''.join(sorted(used))
 
 
-CJK = screen_chars()
+# 运行时城市名不在源码字面量里。附带常见城市，其他缺字的地名由 UI 回退。
+CITIES = ('北京上海天津重庆哈尔滨长春沈阳呼和浩特石家庄太原济南郑州南京杭州合肥福州厦门南昌'
+          '武汉长沙广州深圳南宁海口成都贵阳昆明拉萨西安兰州西宁银川乌鲁木齐香港澳门台北')
+CJK = screen_chars() + CITIES
 
 # name, px, weight, 是否带汉字
 # 12px 的汉字掉笔画看不懂，所以汉字只带在 16px 的 font_mid 里；需要汉字就用 font_mid。

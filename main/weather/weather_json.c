@@ -72,19 +72,6 @@ json_string_with_length(const cJSON *item, size_t length, const char **value)
 }
 
 bool
-json_str(const cJSON *object, const char *key, char *out, size_t cap)
-{
-    const char *value = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(object, key));
-    if (!value || strlen(value) >= cap) {
-        return false;
-    }
-
-    strcpy(out, value);
-
-    return true;
-}
-
-bool
 json_object_array(const cJSON *object, const char *key, int count, cJSON **out)
 {
     cJSON *array = cJSON_GetObjectItemCaseSensitive(object, key);

@@ -34,6 +34,7 @@ void epd_fill_rect(int x, int y, int w, int h, int color);
 void epd_text(int x, int y_baseline, const aafont *f,
               const char *s); // y = baseline
 int  epd_text_w(const aafont *f, const char *s);
+bool epd_text_has_glyphs(const aafont *f, const char *s);
 // Update the changed region with the partial waveform.
 void epd_refresh(void);
 // Only page switches advance the cadence. Every eighth switch uses the full

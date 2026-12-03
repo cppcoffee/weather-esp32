@@ -44,11 +44,17 @@ struct device_snapshot {
     size_t                 pressure_head;
 };
 
+enum tool_arg {
+    TOOL_NO_ARG,
+    TOOL_VOLUME_ARG,
+    TOOL_PAGE_ARG,
+};
+
 struct device_tool_spec {
     const char                *name;
     const char                *description;
     esp_mcp_tool_callback_ex_t callback;
-    bool                       volume_arg;
+    enum tool_arg              arg;
 };
 
 static struct device_snapshot published_snapshot;
@@ -404,23 +410,27 @@ get_device_status(const esp_mcp_property_list_t *properties, esp_mcp_tool_result
     cJSON *battery = json ? cJSON_AddObjectToObject(json, "battery") : NULL;
     cJSON *wifi = json ? cJSON_AddObjectToObject(json, "wifi") : NULL;
     cJSON *memory = json ? cJSON_AddObjectToObject(json, "memory") : NULL;
-    bool ok = speaker && battery && wifi && memory && cJSON_AddNumberToObject(speaker, "volume", volume)
-              && cJSON_AddBoolToObject(battery, "available", copy.battery.valid)
-              && (copy.battery.valid ? cJSON_AddNumberToObject(battery, "voltage_mv", copy.battery.voltage_mv)
-                                     : cJSON_AddNullToObject(battery, "voltage_mv"))
-              && (copy.battery.valid ? cJSON_AddNumberToObject(battery, "percent", copy.battery.percent)
-                                     : cJSON_AddNullToObject(battery, "percent"))
-              && cJSON_AddBoolToObject(battery, "usb_powered", copy.battery.usb_present)
-              && cJSON_AddBoolToObject(battery, "charging", copy.battery.charging)
-              && add_timestamp(json, "read_at", net_synchronized_time(), 0)
-              && cJSON_AddNumberToObject(json, "uptime_seconds", (double)(int64_t)uptime_s)
-              && cJSON_AddStringToObject(json, "display_page", copy.display_page[0] ? copy.display_page : "placeholder")
-              && cJSON_AddStringToObject(json, "sensor_model", copy.sensor_model[0] ? copy.sensor_model : "unknown")
-              && cJSON_AddBoolToObject(wifi, "connected", net.connected)
-              && (net.connected ? cJSON_AddStringToObject(wifi, "ssid", net.ssid) : cJSON_AddNullToObject(wifi, "ssid"))
-              && (net.connected ? cJSON_AddNumberToObject(wifi, "rssi", net.rssi) : cJSON_AddNullToObject(wifi, "rssi"))
-              && cJSON_AddNumberToObject(memory, "free_heap_bytes", (double)esp_get_free_heap_size())
-              && cJSON_AddNumberToObject(memory, "free_internal_bytes", (double)esp_get_free_internal_heap_size());
+    bool   ok =
+        speaker && battery && wifi && memory && cJSON_AddNumberToObject(speaker, "volume", volume)
+        && cJSON_AddBoolToObject(battery, "available", copy.battery.valid)
+        && (copy.battery.valid ? cJSON_AddNumberToObject(battery, "voltage_mv", copy.battery.voltage_mv)
+                               : cJSON_AddNullToObject(battery, "voltage_mv"))
+        && (copy.battery.valid ? cJSON_AddNumberToObject(battery, "percent", copy.battery.percent)
+                               : cJSON_AddNullToObject(battery, "percent"))
+        && cJSON_AddBoolToObject(battery, "power_status_available", copy.battery.power_status_valid)
+        && (copy.battery.power_status_valid ? cJSON_AddBoolToObject(battery, "usb_powered", copy.battery.usb_present)
+                                            : cJSON_AddNullToObject(battery, "usb_powered"))
+        && (copy.battery.power_status_valid ? cJSON_AddBoolToObject(battery, "charging", copy.battery.charging)
+                                            : cJSON_AddNullToObject(battery, "charging"))
+        && add_timestamp(json, "read_at", net_synchronized_time(), 0)
+        && cJSON_AddNumberToObject(json, "uptime_seconds", (double)(int64_t)uptime_s)
+        && cJSON_AddStringToObject(json, "display_page", copy.display_page[0] ? copy.display_page : "placeholder")
+        && cJSON_AddStringToObject(json, "sensor_model", copy.sensor_model[0] ? copy.sensor_model : "unknown")
+        && cJSON_AddBoolToObject(wifi, "connected", net.connected)
+        && (net.connected ? cJSON_AddStringToObject(wifi, "ssid", net.ssid) : cJSON_AddNullToObject(wifi, "ssid"))
+        && (net.connected ? cJSON_AddNumberToObject(wifi, "rssi", net.rssi) : cJSON_AddNullToObject(wifi, "rssi"))
+        && cJSON_AddNumberToObject(memory, "free_heap_bytes", (double)esp_get_free_heap_size())
+        && cJSON_AddNumberToObject(memory, "free_internal_bytes", (double)esp_get_free_internal_heap_size());
     return send_json(result, json, ok);
 }
 
@@ -438,8 +448,34 @@ set_volume(const esp_mcp_property_list_t *properties, esp_mcp_tool_result_t *res
     return send_json(result, json, ok);
 }
 
+static esp_err_t
+set_display_page(const esp_mcp_property_list_t *properties, esp_mcp_tool_result_t *result)
+{
+    const char   *name = esp_mcp_property_list_get_property_string(properties, "page");
+    device_page_t page;
+    if (name && strcmp(name, "daily") == 0) {
+        page = DEVICE_PAGE_DAILY;
+    } else if (name && strcmp(name, "hourly") == 0) {
+        page = DEVICE_PAGE_HOURLY;
+    } else if (name && strcmp(name, "next") == 0) {
+        page = DEVICE_PAGE_NEXT;
+    } else {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    cJSON *json = cJSON_CreateObject();
+    cJSON *queued = json ? cJSON_AddBoolToObject(json, "queued", false) : NULL;
+    if (!queued || !cJSON_AddStringToObject(json, "page", name)) {
+        cJSON_Delete(json);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_SetBoolValue(queued, app_queue_display_page(page));
+    return send_json(result, json, true);
+}
+
 static const struct device_tool_spec device_tools[] = {
-    {"self.get_current_time", "Read device local time; synchronized=false means time is unavailable.", get_time, false},
+    {"self.get_current_time", "Read device local time; synchronized=false means time is unavailable.", get_time,
+     TOOL_NO_ARG},
     {"self.get_weather_forecast",
      "Read cached five-day/21-hour forecast (auto-refreshed every 1800s / "
      "30min) plus current conditions, UV index, "
@@ -449,21 +485,28 @@ static const struct device_tool_spec device_tools[] = {
      "order at fetch, each with local date "
      "(YYYY-MM-DD) and hour. A repeated local hour may appear twice near a "
      "clock change.",
-     get_forecast, false},
+     get_forecast, TOOL_NO_ARG},
     {"self.get_sensor_reading",
      "Read device temperature, humidity, barometric pressure (hPa), "
      "sensor_model, sampled_at, sample_age_seconds, "
      "and up to 3h pressure trend; available=false means no valid reading.",
-     get_sensor, false},
+     get_sensor, TOOL_NO_ARG},
     {"self.get_device_status",
-     "Read speaker volume (0–100), read_at, display_page, uptime_seconds, "
-     "sensor_model, WiFi SSID/RSSI, and free "
-     "memory.",
-     get_device_status, false},
+     "Read battery percentage (estimated) and voltage, whether USB power is present and whether charging is active. "
+     "Use for battery level or charging questions. In battery, available=false means percent/voltage are unavailable; "
+     "power_status_available=false means USB/charging status is unknown. USB connected but not charging does not prove "
+     "the battery is full. Also returns speaker volume (0–100), read_at, display_page, uptime_seconds, sensor_model, "
+     "WiFi SSID/RSSI and free memory.",
+     get_device_status, TOOL_NO_ARG},
     {"self.audio_speaker.set_volume",
      "Set the speaker volume (integer 0–100). Returns volume and saved=true "
      "after applying and saving for reboot.",
-     set_volume, true},
+     set_volume, TOOL_VOLUME_ARG},
+    {"self.display.set_page",
+     "Switch the device e-paper display. Required page: daily (five-day forecast), hourly (hourly forecast), or next "
+     "(toggle only when the user gives no target). Use only when asked to change what is displayed, not to answer a "
+     "weather question. queued=true means the display task accepted the request; queued=false means it was not queued.",
+     set_display_page, TOOL_PAGE_ARG},
 };
 
 esp_err_t
@@ -479,14 +522,15 @@ device_mcp_register(esp_mcp_t *mcp)
         if (!tool) {
             return ESP_ERR_NO_MEM;
         }
-        bool      volume_arg = spec->volume_arg;
-        esp_err_t err =
-            esp_mcp_tool_set_annotations_json(tool, volume_arg ? "{\"readOnlyHint\":false,\"destructiveHint\":false,"
-                                                                 "\"idempotentHint\":true,\"openWorldHint\":false}"
-                                                               : "{\"readOnlyHint\":true,\"destructiveHint\":false,"
-                                                                 "\"idempotentHint\":true,\"openWorldHint\":false}");
-        if (err == ESP_OK && volume_arg) {
-            esp_mcp_property_t *property = esp_mcp_property_create_with_range("volume", 0, 100);
+        char annotations[128];
+        snprintf(annotations, sizeof(annotations),
+                 "{\"readOnlyHint\":%s,\"destructiveHint\":false,\"idempotentHint\":%s,\"openWorldHint\":false}",
+                 spec->arg == TOOL_NO_ARG ? "true" : "false", spec->arg == TOOL_PAGE_ARG ? "false" : "true");
+        esp_err_t err = esp_mcp_tool_set_annotations_json(tool, annotations);
+        if (err == ESP_OK && spec->arg != TOOL_NO_ARG) {
+            esp_mcp_property_t *property = spec->arg == TOOL_VOLUME_ARG
+                                               ? esp_mcp_property_create_with_range("volume", 0, 100)
+                                               : esp_mcp_property_create("page", ESP_MCP_PROPERTY_TYPE_STRING);
             err = property ? esp_mcp_tool_add_property(tool, property) : ESP_ERR_NO_MEM;
             if (property && err != ESP_OK) {
                 esp_mcp_property_destroy(property);

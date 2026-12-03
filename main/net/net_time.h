@@ -9,7 +9,7 @@
 // SNTP time sync and timezone (net_time.c)
 void net_time_start(void);                 // STA 联网后启动或重启后台 SNTP
 bool net_time_is_synced(void);             // 本次启动已收到 SNTP 成功通知（含后台补对时）
-void net_apply_tz(int utc_offset_seconds); // 按出口 IP 时区设置 TZ
+void net_apply_tz(int utc_offset_seconds); // 按天气位置的时区设置 TZ
 
 // Absolute timestamps are only meaningful after this boot's SNTP sync.
 static inline time_t

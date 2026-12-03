@@ -23,9 +23,6 @@ bool json_int(const cJSON *item, int *out);
 // JSON string whose decoded value is exactly `length` bytes.
 bool json_string_with_length(const cJSON *item, size_t length, const char **value);
 
-// Copy the object's string member `key` into out; fails if missing or does not
-// fit.
-bool json_str(const cJSON *object, const char *key, char *out, size_t cap);
 
 // The object's array member `key` with exactly `count` items.
 bool json_object_array(const cJSON *object, const char *key, int count, cJSON **out);

@@ -17,6 +17,7 @@ typedef struct {
     bool usb_present;
     bool charging;
     bool valid;
+    bool power_status_valid;
 } battery_status_t;
 
 // What the device is doing right now, shown in the footer's right corner.
@@ -53,6 +54,14 @@ bool ui_update_clock(void);
 // pairing, the title. Reset and setup screens take precedence. Caller
 // serializes and refreshes.
 bool ui_update_voice(const voice_feedback_t *feedback);
+enum ui_alert {
+    UI_ALERT_RAIN = 1u << 0,
+    UI_ALERT_HEAT = 1u << 1,
+    UI_ALERT_HUMIDITY = 1u << 2,
+};
+
+// Show active threshold reminders in the status corner on weather pages only.
+bool ui_update_alerts(unsigned alerts);
 // Redraw only the footer sensor area if visible and the formatted values
 // changed. Reset and setup screens take precedence. Caller serializes and
 // refreshes.

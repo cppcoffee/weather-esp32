@@ -240,6 +240,7 @@ battery_read(battery_status_t *out, bool sample_adc)
 
     out->usb_present = usb_present;
     out->charging = charging;
+    out->power_status_valid = true;
     if (!state.have_sample || state.filtered_mv < BATTERY_MIN_VALID_MV || state.filtered_mv > BATTERY_MAX_VALID_MV) {
         return false;
     }

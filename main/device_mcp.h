@@ -24,7 +24,16 @@ void device_mcp_set_sensor_model(const char *model);
 // Publish the current e-paper screen mode (e.g. "daily", "hourly", "portal").
 void device_mcp_publish_display_page(const char *page);
 
-// Register the device data and audio controls. The engine owns tools after
+typedef enum {
+    DEVICE_PAGE_DAILY,
+    DEVICE_PAGE_HOURLY,
+    DEVICE_PAGE_NEXT,
+} device_page_t;
+
+// Implemented by the app. Accepts page work without drawing or waiting.
+bool app_queue_display_page(device_page_t page);
+
+// Register the device data and controls. The engine owns tools after
 // success; the caller must destroy the engine if registration fails partway
 // through.
 esp_err_t device_mcp_register(esp_mcp_t *mcp);
