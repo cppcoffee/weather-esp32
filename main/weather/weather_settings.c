@@ -2,9 +2,6 @@
 
 #include <string.h>
 
-#define WEATHER_SETTINGS_NAMESPACE "wifi"
-#define WEATHER_SETTINGS_KEY       "weather_v1"
-
 static bool
 city_space(uint32_t cp)
 {
@@ -94,57 +91,4 @@ weather_settings_validate(const weather_settings_t *settings)
     }
     size_t length = end - settings->city;
     return length && !city_prefix(settings->city, length, length) ? ESP_ERR_INVALID_ARG : ESP_OK;
-}
-
-esp_err_t
-weather_settings_load(weather_settings_t *out)
-{
-    if (!out) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    nvs_handle_t nvs;
-    esp_err_t    err = nvs_open(WEATHER_SETTINGS_NAMESPACE, NVS_READONLY, &nvs);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        weather_settings_defaults(out);
-        return ESP_OK;
-    }
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    weather_settings_t loaded;
-    size_t             length = sizeof(loaded);
-    err = nvs_get_blob(nvs, WEATHER_SETTINGS_KEY, &loaded, &length);
-    nvs_close(nvs);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        weather_settings_defaults(out);
-        return ESP_OK;
-    }
-    if (err != ESP_OK) {
-        return err;
-    }
-    if (length != sizeof(loaded)) {
-        return ESP_ERR_NVS_INVALID_LENGTH;
-    }
-    err = weather_settings_validate(&loaded);
-    if (err == ESP_OK) {
-        *out = loaded;
-    }
-    return err;
-}
-
-esp_err_t
-weather_settings_store(nvs_handle_t nvs, const weather_settings_t *settings)
-{
-    esp_err_t err = weather_settings_validate(settings);
-    if (err != ESP_OK) {
-        return err;
-    }
-    weather_settings_t stored = {
-        .temperature_high_c = settings->temperature_high_c,
-        .rain_percent = settings->rain_percent,
-        .humidity_high_percent = settings->humidity_high_percent,
-    };
-    strcpy(stored.city, settings->city);
-    return nvs_set_blob(nvs, WEATHER_SETTINGS_KEY, &stored, sizeof(stored));
 }

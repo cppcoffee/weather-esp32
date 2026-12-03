@@ -1,5 +1,6 @@
 #include "audio.h"
 
+#include "config.h"
 #include "sdkconfig.h"
 
 #if CONFIG_SPIRAM_MODE_OCT
@@ -25,7 +26,6 @@ _Static_assert(!PSRAM_PIN_IN_USE(AUDIO_PA_EN_GPIO) && !PSRAM_PIN_IN_USE(AUDIO_I2
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "nvs.h"
 
 #define AUDIO_I2C_PORT            I2C_NUM_0
 #define AUDIO_I2S_PORT            I2S_NUM_0
@@ -249,16 +249,7 @@ init_i2c(void)
 static int
 load_volume(void)
 {
-    int          volume = AUDIO_DEFAULT_VOLUME;
-    nvs_handle_t nvs;
-    if (nvs_open("audio", NVS_READONLY, &nvs) == ESP_OK) {
-        uint8_t saved;
-        if (nvs_get_u8(nvs, "volume", &saved) == ESP_OK && saved <= 100) {
-            volume = saved;
-        }
-        nvs_close(nvs);
-    }
-    return volume;
+    return config_load_volume(AUDIO_DEFAULT_VOLUME);
 }
 
 static esp_err_t
@@ -571,25 +562,17 @@ audio_set_volume(int volume)
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(audio_device.control_lock, portMAX_DELAY);
-    nvs_handle_t nvs;
-    esp_err_t    err = nvs_open("audio", NVS_READWRITE, &nvs);
+    esp_err_t err = check_codec_result(esp_codec_dev_set_out_vol(audio_device.codec, volume), "set speaker volume");
     if (err == ESP_OK) {
-        err = check_codec_result(esp_codec_dev_set_out_vol(audio_device.codec, volume), "set speaker volume");
-        if (err == ESP_OK) {
-            int previous = audio_device.volume;
-            audio_device.volume = volume;
-            err = nvs_set_u8(nvs, "volume", (uint8_t)volume);
-            if (err == ESP_OK) {
-                err = nvs_commit(nvs);
-            }
-            if (err != ESP_OK
-                && check_codec_result(esp_codec_dev_set_out_vol(audio_device.codec, previous), "restore speaker volume")
-                       == ESP_OK)
-            {
-                audio_device.volume = previous;
-            }
+        int previous = audio_device.volume;
+        audio_device.volume = volume;
+        err = config_save_volume(volume);
+        if (err != ESP_OK
+            && check_codec_result(esp_codec_dev_set_out_vol(audio_device.codec, previous), "restore speaker volume")
+                   == ESP_OK)
+        {
+            audio_device.volume = previous;
         }
-        nvs_close(nvs);
     }
     xSemaphoreGive(audio_device.control_lock);
     return err;

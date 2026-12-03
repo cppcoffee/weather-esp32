@@ -1,5 +1,6 @@
 #include "portal_web.h"
 
+#include "config.h"
 #include "net_portal.h"
 #include "voice_settings.h"
 #include "weather_settings.h"
@@ -16,7 +17,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
-#include "nvs.h"
 
 static const char *log_tag = "portal_web";
 
@@ -197,13 +197,13 @@ state_get(httpd_req_t *req)
 {
     const char      *own = net_ap_ssid();
     voice_settings_t settings = {0};
-    if (voice_settings_load(&settings) != ESP_OK) {
+    if (config_load_voice(&settings) != ESP_OK) {
         ESP_LOGW(log_tag, "invalid saved voice settings; showing empty fields");
         memset(&settings, 0, sizeof(settings));
     }
 
     weather_settings_t weather;
-    esp_err_t          weather_err = weather_settings_load(&weather);
+    esp_err_t          weather_err = config_load_weather(&weather);
     if (weather_err != ESP_OK) {
         ESP_LOGW(log_tag, "cannot load saved weather settings: %s", esp_err_to_name(weather_err));
     }
@@ -322,27 +322,7 @@ save_post(httpd_req_t *req)
                      false);
     }
 
-    nvs_handle_t h;
-    if (nvs_open("wifi", NVS_READWRITE, &h) != ESP_OK) {
-        return httpd_resp_send_500(req);
-    }
-    esp_err_t err = nvs_set_str(h, "ssid", network);
-    if (err == ESP_OK) {
-        err = nvs_set_str(h, "pass", pass);
-    }
-    if (err == ESP_OK) {
-        err = nvs_set_u8(h, "channel", 0);
-    }
-    if (err == ESP_OK) {
-        err = voice_settings_store(h, &settings);
-    }
-    if (err == ESP_OK && update_weather) {
-        err = weather_settings_store(h, &weather);
-    }
-    if (err == ESP_OK) {
-        err = nvs_commit(h);
-    }
-    nvs_close(h);
+    esp_err_t err = config_save_portal(network, pass, &settings, update_weather ? &weather : NULL);
     if (err != ESP_OK) {
         ESP_LOGE(log_tag, "failed to save portal settings: %s", esp_err_to_name(err));
         return httpd_resp_send_500(req);

@@ -2,6 +2,7 @@
 #include "battery.h"
 #include "button.h"
 #include "button_gpio.h"
+#include "config.h"
 #include "device_mcp.h"
 #include "driver/gpio.h"
 #include "epd.h"
@@ -399,7 +400,7 @@ static void
 load_weather_settings(struct app_state *app)
 {
     weather_settings_t settings;
-    esp_err_t          err = weather_settings_load(&settings);
+    esp_err_t          err = config_load_weather(&settings);
     if (err != ESP_OK) {
         ESP_LOGW(log_tag, "weather settings unavailable: %s", esp_err_to_name(err));
         return;
@@ -678,6 +679,7 @@ app_main(void)
 
     init_voice_led();
     epd_init();
+    ESP_ERROR_CHECK(config_init());
     net_init();
 
     if (sensor_init() != ESP_OK) {

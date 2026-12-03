@@ -116,60 +116,9 @@ voice_settings_validate(const voice_settings_t *settings)
 }
 
 // Keep the legacy settings field enabled for compatibility with older firmware.
-static void
+void
 voice_settings_defaults(voice_settings_t *settings)
 {
     memset(settings, 0, sizeof(*settings));
     settings->followup = 1;
-}
-
-esp_err_t
-voice_settings_load(voice_settings_t *settings)
-{
-    if (!settings) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    nvs_handle_t handle;
-    esp_err_t    err = nvs_open(VOICE_SETTINGS_NAMESPACE, NVS_READONLY, &handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        voice_settings_defaults(settings);
-        return ESP_OK;
-    }
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    voice_settings_t loaded = {0};
-    size_t           length = sizeof(loaded);
-    err = nvs_get_blob(handle, VOICE_SETTINGS_KEY, &loaded, &length);
-    nvs_close(handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        voice_settings_defaults(settings);
-        return ESP_OK;
-    }
-    if (err != ESP_OK) {
-        return err;
-    }
-    // The previous blob contained just the URL; keep follow-up on for those
-    // devices too.
-    if (length == sizeof(loaded.info_url)) {
-        loaded.followup = 1;
-    } else if (length != sizeof(loaded)) {
-        return ESP_ERR_NVS_INVALID_LENGTH;
-    }
-    err = voice_settings_validate(&loaded);
-    if (err == ESP_OK) {
-        *settings = loaded;
-    }
-    return err;
-}
-
-esp_err_t
-voice_settings_store(nvs_handle_t handle, const voice_settings_t *settings)
-{
-    esp_err_t err = voice_settings_validate(settings);
-    if (err != ESP_OK) {
-        return err;
-    }
-    return nvs_set_blob(handle, VOICE_SETTINGS_KEY, settings, sizeof(*settings));
 }

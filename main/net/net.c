@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "config.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -11,8 +12,6 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
-#include "nvs.h"
-#include "nvs_flash.h"
 #include "voice.h"
 
 static const char        *log_tag = "net";
@@ -151,7 +150,6 @@ on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 void
 net_init(void)
 {
-    ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
@@ -170,70 +168,30 @@ net_init(void)
 void
 net_forget_creds(void)
 {
-    nvs_handle_t h;
-    if (nvs_open("wifi", NVS_READWRITE, &h) != ESP_OK) {
-        ESP_LOGW(log_tag, "no stored credentials to erase");
+    esp_err_t err = config_forget_wifi();
+    if (err != ESP_OK) {
+        ESP_LOGW(log_tag, "failed to erase stored credentials: %s", esp_err_to_name(err));
         return;
     }
-    esp_err_t ssid_err = nvs_erase_key(h, "ssid");
-    esp_err_t pass_err = nvs_erase_key(h, "pass");
-    (void)nvs_erase_key(h, "channel");
-    if ((ssid_err != ESP_OK && ssid_err != ESP_ERR_NVS_NOT_FOUND)
-        || (pass_err != ESP_OK && pass_err != ESP_ERR_NVS_NOT_FOUND))
-    {
-        ESP_LOGW(log_tag, "failed to erase WiFi credentials: %s / %s", esp_err_to_name(ssid_err),
-                 esp_err_to_name(pass_err));
-    }
-    nvs_commit(h);
-    nvs_close(h);
     ESP_LOGW(log_tag, "stored credentials erased");
-}
-
-static bool
-load_creds(char *ssid, size_t ssid_len, char *pass, size_t pass_len, uint8_t *channel)
-{
-    nvs_handle_t h;
-    if (nvs_open("wifi", NVS_READONLY, &h) != ESP_OK) {
-        return false;
-    }
-    size_t sl = ssid_len, pl = pass_len;
-    bool   ok = nvs_get_str(h, "ssid", ssid, &sl) == ESP_OK && sl > 1 && nvs_get_str(h, "pass", pass, &pl) == ESP_OK;
-    if (ok && channel) {
-        uint8_t saved = 0;
-        if (nvs_get_u8(h, "channel", &saved) == ESP_OK && saved <= 14) {
-            *channel = saved;
-        }
-    }
-    nvs_close(h);
-    return ok;
 }
 
 static void
 save_channel(void)
 {
     wifi_ap_record_t ap;
-    nvs_handle_t     h;
-    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || ap.primary == 0 || nvs_open("wifi", NVS_READWRITE, &h) != ESP_OK) {
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || ap.primary == 0) {
         return;
     }
-    char    ssid[33];
-    size_t  len = sizeof(ssid);
-    uint8_t channel = 0;
-    (void)nvs_get_u8(h, "channel", &channel);
-    if (channel != ap.primary && nvs_get_str(h, "ssid", ssid, &len) == ESP_OK
-        && strncmp(ssid, (const char *)ap.ssid, sizeof(ap.ssid)) == 0 && nvs_set_u8(h, "channel", ap.primary) == ESP_OK)
-    {
-        (void)nvs_commit(h);
-    }
-    nvs_close(h);
+    config_save_channel((const char *)ap.ssid, ap.primary);
 }
 
 bool
 net_try_stored(int timeout_ms)
 {
-    char    ssid[33] = {0}, pass[65] = {0};
+    char    ssid[WIFI_SSID_CAP] = {0}, pass[WIFI_PASS_CAP] = {0};
     uint8_t channel = 0;
-    if (!load_creds(ssid, sizeof(ssid), pass, sizeof(pass), &channel)) {
+    if (!config_load_wifi(ssid, sizeof(ssid), pass, sizeof(pass), &channel)) {
         ESP_LOGW(log_tag, "no stored credentials");
         return false;
     }
@@ -260,8 +218,8 @@ net_try_stored(int timeout_ms)
 bool
 net_has_stored(void)
 {
-    char ssid[33], pass[65];
-    return load_creds(ssid, sizeof(ssid), pass, sizeof(pass), NULL);
+    char ssid[WIFI_SSID_CAP], pass[WIFI_PASS_CAP];
+    return config_load_wifi(ssid, sizeof(ssid), pass, sizeof(pass), NULL);
 }
 
 bool

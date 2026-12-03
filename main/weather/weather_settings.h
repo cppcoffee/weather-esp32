@@ -6,7 +6,6 @@
 #include <stdint.h>
 
 #include "esp_err.h"
-#include "nvs.h"
 
 #define WEATHER_CITY_CAP      64 // Bytes including the terminating NUL.
 #define WEATHER_TEMP_DISABLED INT16_MIN
@@ -20,12 +19,8 @@ typedef struct weather_settings_t {
 
 void weather_settings_defaults(weather_settings_t *out);
 
-// A missing namespace/key loads defaults. Other errors leave out unchanged.
-esp_err_t weather_settings_load(weather_settings_t *out);
+// Persistence lives in config.c; this module owns validation and formatting.
 esp_err_t weather_settings_validate(const weather_settings_t *settings);
-
-// Stage settings on the caller's open wifi handle; caller commits and closes.
-esp_err_t weather_settings_store(nvs_handle_t nvs, const weather_settings_t *settings);
 
 // Copy a nonblank, valid UTF-8 city name to the display buffer, shortening it
 // on a code point boundary if needed. Leaves out unchanged on failure.

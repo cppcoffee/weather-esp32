@@ -1,4 +1,5 @@
 #include "voice.h"
+#include "config.h"
 #include "device_mcp.h"
 #include "voice_settings.h"
 
@@ -19,7 +20,6 @@
 #include "freertos/task.h"
 #include "model_path.h"
 #include "net.h"
-#include "nvs.h"
 #include "opus.h"
 #include "voice_audio.h"
 #include "voice_capture.h"
@@ -214,7 +214,7 @@ prepare_service(void)
 {
     esp_xiaozhi_chat_info_t info = {0};
     voice_settings_t        settings = {0};
-    esp_err_t               err = voice_settings_load(&settings);
+    esp_err_t               err = config_load_voice(&settings);
     if (err != ESP_OK) {
         voice_feedback_publish(VOICE_STATE_NEED_SETUP, NULL);
         ESP_LOGW(log_tag, "voice settings unavailable: %s", esp_err_to_name(err));

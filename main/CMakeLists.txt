@@ -1,5 +1,6 @@
 idf_component_register(SRCS "main.c"
                             "battery.c"
+                            "config.c"
                             "device_mcp.c"
                             "sensor.c"
                             "voice/audio.c"
