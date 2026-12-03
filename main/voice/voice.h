@@ -7,7 +7,7 @@
 
 #include "esp_err.h"
 
-// External green wake-indicator LED (active-high; series resistor to GND).
+// External blue wake-indicator LED (active-high; series resistor to GND).
 // Avoid GPIO19/20 (USB-Serial/JTAG) and GPIO33-37 (octal PSRAM).
 #define VOICE_LED_GPIO         47
 #define VOICE_LED_ACTIVE_LEVEL 1

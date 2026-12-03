@@ -15,12 +15,12 @@
 #define EPD_W 300 // logical drawing surface (landscape); visible width is PANEL_H (296)
 #define EPD_H 128
 
-#define EPD_SCK  38
-#define EPD_MOSI 39
-#define EPD_RST  40
-#define EPD_DC   41
-#define EPD_CS   42
-#define EPD_BUSY 21
+#define EPD_SCK  7
+#define EPD_MOSI 6
+#define EPD_RST  17
+#define EPD_DC   16
+#define EPD_CS   15
+#define EPD_BUSY 18
 
 #define EPD_WHITE 1
 #define EPD_BLACK 0
