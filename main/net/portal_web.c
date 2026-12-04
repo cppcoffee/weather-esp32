@@ -37,8 +37,7 @@ portal_events(void)
     return portal_event_group;
 }
 
-// 扫周边热点。扫描要求 WiFi 处于 STA/APSTA 模式，所以配网时开的是 APSTA（STA
-// 不连）。
+// Scanning requires STA or APSTA mode. The portal uses APSTA without connecting the station.
 static cJSON *
 scan_aps_json(const char *own_ssid)
 {
@@ -302,7 +301,7 @@ save_post(httpd_req_t *req)
         return reply(req, "表单无效", "请检查 WiFi 名称、密码和语音地址的长度后重试。", false);
     }
 
-    // 列表里选的和手动输入的二选一，手填的优先。
+    // A manually entered SSID takes precedence over the scan-list selection.
     const char *network = manual[0] ? manual : ssid;
     if (!network[0]) {
         return reply(req, "没选网络", "回去选一个网络，或者手动输入名称。", false);

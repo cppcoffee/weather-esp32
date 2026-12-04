@@ -24,7 +24,7 @@ jobs:
           path: managed_components
           key: components-v6.0.2-${{ hashFiles('dependencies.lock') }}
 
-      # container 覆盖了镜像 entrypoint，idf.py 不在 PATH，每个用到它的 step 都要 source export.sh
+      # Actions overrides the image entrypoint, so each ESP-IDF step must source export.sh.
       - name: Build
         shell: bash
         run: |

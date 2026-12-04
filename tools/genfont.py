@@ -4,13 +4,13 @@ import sys
 
 from PIL import Image, ImageFont
 
-# 拉丁字模用 Roboto（google/fonts ofl/roboto，Apache 2.0），汉字用 Noto Sans SC
-# （google/fonts ofl/notosanssc，OFL）。两个都只是生成时的输入，不进仓库。
+# Use Roboto for Latin glyphs (google/fonts ofl/roboto, Apache 2.0) and Noto Sans SC
+# for Han characters (google/fonts ofl/notosanssc, OFL). Neither font file is checked in.
 LATIN_TTF = os.environ.get('FONT_TTF', 'Roboto[wdth,wght].ttf')
 CJK_TTF = os.environ.get('FONT_CJK_TTF', 'NotoSansSC[wght].ttf')
 
-# 汉字只带屏幕上真用到的那些，省 flash：从入口、屏幕 UI 和天气文字的字符串字面量里扫。
-# （portal_web.c 里是网页文案，走浏览器自己的字体，不参与。）
+# Save flash by keeping only non-ASCII glyphs used in app, UI, and weather string literals.
+# The provisioning portal uses browser fonts and does not need bundled glyphs.
 import re
 
 
@@ -22,14 +22,15 @@ def screen_chars():
     return ''.join(sorted(used))
 
 
-# 运行时城市名不在源码字面量里。附带常见城市，其他缺字的地名由 UI 回退。
+# City names arrive at runtime. Include common names and let the UI fall back for missing glyphs.
 CITIES = ('北京上海天津重庆哈尔滨长春沈阳呼和浩特石家庄太原济南郑州南京杭州合肥福州厦门南昌'
           '武汉长沙广州深圳南宁海口成都贵阳昆明拉萨西安兰州西宁银川乌鲁木齐香港澳门台北')
 CJK = screen_chars() + CITIES
 
-# name, px, weight, 是否带汉字
-# 12px 的汉字掉笔画看不懂，所以汉字只带在 16px 的 font_mid 里；需要汉字就用 font_mid。
-# 14px 只给五天温度行：`12°-25°` 在 16px 是 53px 放不进 52px 列，14px 是 47px。
+# name, pixel size, weight, include Han characters
+# Han strokes become illegible at 12 px, so use the 16 px font_mid for Chinese text.
+# The daily temperature row uses 14 px: `12°-25°` is 47 px wide, versus 53 px at 16 px
+# in a 52 px column.
 parser = argparse.ArgumentParser(description='Generate the bundled 1bpp text fonts.')
 parser.add_argument('--only', choices=('clock',), help='generate only font_clock.c; no CJK font required')
 args = parser.parse_args()
@@ -63,16 +64,16 @@ for name, size, weight, cjk in SPECS:
     cps = list(range(0x20, 0x80))
     if han:
         cps = sorted(set(cps + [ord(ch) for ch in CJK]))
-    # U+00B0 度符号：温度数值必须带它，否则屏上只有裸数字。
+    # Include U+00B0 so temperature labels can display the degree symbol.
     cps = sorted(set(cps + [0xB0]))
     data, glyphs = [], []
     for cp in cps:
-        # 汉字走 Noto；拉丁、数字和 °（U+00B0）用 Roboto，与同行的数字度量一致。
+        # Use Noto for Han characters and Roboto for Latin text, digits, and the degree symbol.
         f = han if han and cp > 0xFF else latin
         ch = chr(cp)
         adv = int(round(f.getlength(ch)))
-        # 1-bit 屏没有灰阶：误差扩散会把 12~16px 的 1px 笔画打散成噪点，看起来"发虚"。
-        # FreeType 的 mono 目标（mode='1'）把笔画网格对齐到整像素，边缘干净、粗细一致；
+        # Dithering breaks thin strokes into speckles on a 1-bit display.
+        # FreeType's mono mode aligns strokes to whole pixels for crisp, consistent glyphs.
         mask, (x0, y0) = f.getmask2(ch, anchor='ls', mode='1')
         img = Image.Image()._new(mask)
         w, h = img.size

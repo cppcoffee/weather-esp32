@@ -17,8 +17,8 @@ static char        portal_ssid[24];
 const char *
 net_ap_ssid(void)
 {
-    // 后缀取 MAC 后三字节：手上几块板子同时上电时热点名字不会撞。
-    // 开放热点（无密码）：手机连上会提示「不安全」，但免去输密码。
+    // Use the last three MAC bytes to distinguish boards provisioning at the same time.
+    // The open AP needs no password, but phones may flag it as insecure.
     if (!portal_ssid[0]) {
         uint8_t mac[6] = {0};
         esp_efuse_mac_get_default(mac);
@@ -55,14 +55,14 @@ net_portal(void)
     IP4_ADDR(&ip.netmask, 255, 255, 255, 0);
     esp_netif_dhcps_stop(ap_netif);
     ESP_ERROR_CHECK(esp_netif_set_ip_info(ap_netif, &ip));
-    // 下发给手机的 DNS 也是板子自己，好让 captive portal DNS 组件接管。
+    // Advertise the board as the DNS server so the captive portal can answer queries.
     esp_netif_dns_info_t dns = {0};
     dns.ip.type = ESP_IPADDR_TYPE_V4;
     dns.ip.u_addr.ip4.addr = ip.ip.addr;
     ESP_ERROR_CHECK(esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns));
     esp_netif_dhcps_start(ap_netif);
 
-    // APSTA 而不是纯 AP：扫描周边热点需要 STA 模式。
+    // Use APSTA instead of AP-only mode because scanning needs the station interface.
     // Clear the previous station config before running portal scans.
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));

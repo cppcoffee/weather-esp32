@@ -4,6 +4,6 @@
 #include <stddef.h>
 
 // Synchronous HTTP GET (net_http.c)
-int net_http_get(const char *url, char *buf, size_t cap); // 返回字节数，<0 失败
+int net_http_get(const char *url, char *buf, size_t cap); // Returns the byte count, or a negative value on error.
 
 #endif

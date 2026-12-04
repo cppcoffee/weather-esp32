@@ -15,7 +15,7 @@
 #include "voice.h"
 
 static const char        *log_tag = "net";
-static EventGroupHandle_t sta_events; // 仅 GOT_IP；配网握手由 portal_web.c 管理
+static EventGroupHandle_t sta_events; // GOT_IP only; portal_web.c handles provisioning.
 static esp_timer_handle_t reconnect_timer;
 static void (*ip_changed)(bool ready);
 // The default event loop owns the retry state and all connection attempts.

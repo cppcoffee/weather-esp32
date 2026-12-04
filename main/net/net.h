@@ -6,12 +6,12 @@
 // Wi-Fi station lifecycle and stored credentials (net.c).
 // The optional callback runs on the event loop when IP is obtained or lost; it must not block.
 void net_init(void (*on_ip_change)(bool ready));
-bool net_try_stored(int timeout_ms);        // 用 NVS 里的凭据连 WiFi
-bool net_has_stored(void);                  // NVS 里是否已有 WiFi 凭据
-bool net_has_ip(void);                      // STA 已取得 IP
-void net_request_reconnect(void);           // 有语音请求时提前执行下一次重连
-void net_forget_creds(void);                // 清掉 NVS 里的 WiFi 凭据（长按重置）
-void net_set_wifi_low_latency(bool enable); // 语音通话期关闭 Wi-Fi 省电，空闲恢复
+bool net_try_stored(int timeout_ms);        // Connect using credentials from NVS.
+bool net_has_stored(void);                  // Whether Wi-Fi credentials are saved in NVS.
+bool net_has_ip(void);                      // The station has obtained an IP address.
+void net_request_reconnect(void);           // Bring the next retry forward for a voice request.
+void net_forget_creds(void);                // Clear saved Wi-Fi credentials on a long press.
+void net_set_wifi_low_latency(bool enable); // Disable Wi-Fi power saving during calls; restore it when idle.
 
 typedef struct {
     bool connected;
@@ -19,6 +19,6 @@ typedef struct {
     int  rssi;
 } net_status_t;
 
-void net_get_status(net_status_t *out); // 读取当前 Wi-Fi 连接状态、SSID 与 RSSI
+void net_get_status(net_status_t *out); // Read the current connection state, SSID, and RSSI.
 
 #endif

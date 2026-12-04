@@ -23,11 +23,11 @@ typedef struct {
 // What the device is doing right now, shown in the footer's right corner.
 typedef enum {
     UI_STATUS_NONE,
-    UI_STATUS_CONNECTING, // 正在联网
-    UI_STATUS_FETCHING,   // 正在取数
-    UI_STATUS_SYNCING,    // 同步时间
-    UI_STATUS_UPDATED,    // 已更新
-    UI_STATUS_RETRY,      // 重试 #n
+    UI_STATUS_CONNECTING, // Connecting to Wi-Fi.
+    UI_STATUS_FETCHING,   // Fetching the forecast.
+    UI_STATUS_SYNCING,    // Synchronizing the clock.
+    UI_STATUS_UPDATED,    // Forecast updated.
+    UI_STATUS_RETRY,      // Retry attempt number.
 } ui_status_t;
 
 // NULL/invalid or oversized footer values use placeholders; values must be

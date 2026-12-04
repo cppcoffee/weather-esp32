@@ -13,7 +13,7 @@ typedef struct {
     uint8_t followup; // Legacy NVS field retained for firmware compatibility.
 } voice_settings_t;
 
-// Zeroes the settings (未配置). Persistence lives in config.c.
+// Zeroes the settings to mark them as unconfigured. Persistence lives in config.c.
 void voice_settings_defaults(voice_settings_t *settings);
 
 // ESP_ERR_INVALID_ARG for NULL, an unterminated array or a disallowed URL.

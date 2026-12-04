@@ -6,7 +6,7 @@ ESP32-S3（ESP-IDF v6.0.2 / C）墨水屏天气与语音面板。源码在 `main
 
 - **环境**：ESP-IDF v6.0.2，使用 `idf.py build` 编译验证；优先复用 ESP-IDF 与 Component Registry 托管组件，避免手写底层驱动或重复造轮子。
 - **配置**：`sdkconfig.defaults` 不会自动同步到已有 `sdkconfig`；主任务栈保持 ≥10 KB（同步 HTTPS）。
-- **代码**：按 `.clang-format` 排版；增删源码同步更新 `main/CMakeLists.txt`；沿用 `components/esp_xiaozhi` 本地 override（差异见 `LOCAL_PATCH.md`）。
+- **代码**：按 `.clang-format` 排版；代码注释使用英文，界面文案和语音内容不受此限制；增删源码同步更新 `main/CMakeLists.txt`；沿用 `components/esp_xiaozhi` 本地 override（差异见 `LOCAL_PATCH.md`）。
 
 ## 核心不变量
 

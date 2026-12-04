@@ -7,7 +7,7 @@ on:
 permissions:
   contents: write
 
-# 同一 tag 的两次发布不能排队抢同一批附件
+# Serialize release runs so they cannot write the same tag's assets at the same time.
 concurrency:
   group: firmware-release
   cancel-in-progress: false
@@ -24,7 +24,7 @@ jobs:
           path: managed_components
           key: components-v6.0.2-${{ hashFiles('dependencies.lock') }}
 
-      # container 覆盖了镜像 entrypoint，idf.py 不在 PATH，每个用到它的 step 都要 source export.sh
+      # Actions overrides the image entrypoint, so each ESP-IDF step must source export.sh.
       - name: Build
         shell: bash
         run: |
@@ -32,7 +32,7 @@ jobs:
           idf.py build
           idf.py merge-bin
 
-      # 平铺成 dist/，release 里不出现 build 目录层级
+      # Stage a flat dist/ directory so release assets have no build path prefixes.
       - run: |
           mkdir -p dist
           cp build/merged-binary.bin dist/weather_esp32-${{ github.ref_name }}-merged.bin

@@ -226,7 +226,7 @@ prepare_service(void)
     }
     if (settings.info_url[0] == '\0') {
         voice_feedback_publish(VOICE_STATE_NEED_SETUP, NULL);
-        // 没有编译期默认地址：配网页未填写就不去连任何服务
+        // With no built-in service URL, skip the voice connection until the portal has one.
         ESP_LOGW(log_tag, "service info URL not configured; open the setup "
                           "page and fill it in");
         return ESP_ERR_INVALID_STATE;

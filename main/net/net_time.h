@@ -7,9 +7,9 @@
 #define NET_MIN_SYNCED_EPOCH 1704067200 // 2024-01-01 UTC
 
 // SNTP time sync and timezone (net_time.c)
-void net_time_start(void);                 // STA 联网后启动或重启后台 SNTP
-bool net_time_is_synced(void);             // 本次启动已收到 SNTP 成功通知（含后台补对时）
-void net_apply_tz(int utc_offset_seconds); // 按天气位置的时区设置 TZ
+void net_time_start(void);                 // Start or restart background SNTP once the station is online.
+bool net_time_is_synced(void);             // Whether SNTP has reported a successful sync since boot.
+void net_apply_tz(int utc_offset_seconds); // Set TZ from the forecast location's UTC offset.
 
 // Absolute timestamps are only meaningful after this boot's SNTP sync.
 static inline time_t
