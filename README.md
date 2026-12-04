@@ -8,7 +8,7 @@ The companion self-hosted voice server is [`xiaozhi-server-rs`](https://github.c
 
 ## Hardware and wiring
 
-The pin assignments below match the `天气预报-esp32-v5` schematic. The controller is an **ESP32-S3-WROOM-1-N16R8** with 16 MB of flash and 8 MB of Octal PSRAM.
+The pin assignments below match the `weather-esp32-v5` schematic. The controller is an **ESP32-S3-WROOM-1-N16R8** with 16 MB of flash and 8 MB of Octal PSRAM.
 
 | Module | Wiring and configuration |
 |---|---|
