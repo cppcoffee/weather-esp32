@@ -89,7 +89,7 @@ static const struct device_tool_spec device_tools[] = {
      "Use for battery level or charging questions. In battery, available=false means percent/voltage are unavailable; "
      "power_status_available=false means USB/charging status is unknown. USB connected but not charging does not prove "
      "the battery is full. Also returns speaker volume (0–100), sensor_model, WiFi SSID/RSSI and "
-     "poll_intervals_seconds for weather, sensor, wifi_rssi and battery.",
+     "poll_intervals_seconds with the same configured value for weather, sensor, wifi_rssi and battery.",
      mcp_tool_get_device_status, true, true, NULL},
     {"self.audio_speaker.set_volume",
      "Set the speaker volume (integer 0–100). Returns volume and saved=true "
@@ -102,9 +102,10 @@ static const struct device_tool_spec device_tools[] = {
      "queued=true means accepted, not playing; only the last accepted item plays.",
      mcp_tool_queue_music, false, false, music_properties},
     {"self.device.set_poll_interval",
-     "Only when explicitly requested, set and persist one data collection interval. Required source and integer "
-     "seconds: weather=300–21600, sensor=30–3600, wifi_rssi=10–600, battery=30–3600 (battery voltage only). "
-     "Read current intervals with self.get_device_status. saved=true means applied and saved for reboot.",
+     "Set and persist the shared collection interval when explicitly requested. This changes the interval for "
+     "weather, indoor sensors, displayed Wi-Fi RSSI and battery voltage together. Use source=weather and integer "
+     "seconds from 300 to 21600. The legacy source names sensor, wifi_rssi and battery also update the shared "
+     "interval. Read it with self.get_device_status. saved=true means applied and saved for reboot.",
      mcp_tool_set_poll_interval, false, true, poll_interval_properties},
 };
 

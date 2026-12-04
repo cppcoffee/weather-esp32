@@ -362,10 +362,11 @@ portal_web_start(void)
     return err;
 }
 
-void
-portal_web_wait(void)
+bool
+portal_web_wait(unsigned timeout_ms)
 {
-    xEventGroupWaitBits(portal_events(), CREDS_SAVED, pdTRUE, pdTRUE, portMAX_DELAY);
+    EventBits_t bits = xEventGroupWaitBits(portal_events(), CREDS_SAVED, pdTRUE, pdTRUE, pdMS_TO_TICKS(timeout_ms));
+    return (bits & CREDS_SAVED) != 0;
 }
 
 void

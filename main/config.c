@@ -22,29 +22,29 @@ static const char *log_tag = "config";
 #define AUDIO_NAMESPACE   "audio"
 #define KEY_VOLUME        "volume"
 #define POLLING_NAMESPACE "polling"
+#define KEY_POLL_INTERVAL "weather"
+
+#define POLL_MIN_SECONDS     300
+#define POLL_MAX_SECONDS     21600
+#define POLL_DEFAULT_SECONDS 1800
 
 #define WIFI_CHANNEL_MAX 14
 #define VOLUME_MAX       100
 
-static struct {
-    const char      *key;
-    uint32_t         min_seconds;
-    uint32_t         max_seconds;
-    _Atomic uint32_t seconds;
-    bool             write_uncertain; // Guarded by polling_write_lock.
-} polling[CONFIG_POLL_COUNT] = {
-    [CONFIG_POLL_WEATHER] = {"weather", 300, 21600, 1800, false},
-    [CONFIG_POLL_SENSOR] = {"sensor", 30, 3600, 600, false},
-    [CONFIG_POLL_WIFI_RSSI] = {"wifi_rssi", 10, 600, 30, false},
-    [CONFIG_POLL_BATTERY] = {"battery", 30, 3600, 60, false},
+static const char *const poll_source_names[CONFIG_POLL_COUNT] = {
+    [CONFIG_POLL_WEATHER] = KEY_POLL_INTERVAL,
+    [CONFIG_POLL_SENSOR] = "sensor",
+    [CONFIG_POLL_WIFI_RSSI] = "wifi_rssi",
+    [CONFIG_POLL_BATTERY] = "battery",
 };
+static _Atomic uint32_t  poll_seconds = POLL_DEFAULT_SECONDS;
+static bool              poll_write_uncertain; // Guarded by polling_write_lock.
 static SemaphoreHandle_t polling_write_lock;
 
 static bool
-poll_interval_valid(config_poll_source_t source, uint32_t seconds)
+poll_interval_valid(uint32_t seconds)
 {
-    return (unsigned)source < CONFIG_POLL_COUNT && seconds >= polling[source].min_seconds
-           && seconds <= polling[source].max_seconds;
+    return seconds >= POLL_MIN_SECONDS && seconds <= POLL_MAX_SECONDS;
 }
 
 static void
@@ -54,18 +54,16 @@ load_polling(void)
     esp_err_t    err = nvs_open(POLLING_NAMESPACE, NVS_READONLY, &handle);
     if (err != ESP_OK) {
         if (err != ESP_ERR_NVS_NOT_FOUND) {
-            ESP_LOGW(log_tag, "using default poll intervals: %s", esp_err_to_name(err));
+            ESP_LOGW(log_tag, "using default poll interval: %s", esp_err_to_name(err));
         }
         return;
     }
-    for (config_poll_source_t source = 0; source < CONFIG_POLL_COUNT; ++source) {
-        uint32_t seconds;
-        err = nvs_get_u32(handle, polling[source].key, &seconds);
-        if (err == ESP_OK && poll_interval_valid(source, seconds)) {
-            atomic_store_explicit(&polling[source].seconds, seconds, memory_order_relaxed);
-        } else if (err != ESP_ERR_NVS_NOT_FOUND) {
-            ESP_LOGW(log_tag, "using default %s interval", polling[source].key);
-        }
+    uint32_t seconds;
+    err = nvs_get_u32(handle, KEY_POLL_INTERVAL, &seconds);
+    if (err == ESP_OK && poll_interval_valid(seconds)) {
+        atomic_store_explicit(&poll_seconds, seconds, memory_order_relaxed);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(log_tag, "using default poll interval");
     }
     nvs_close(handle);
 }
@@ -377,20 +375,19 @@ config_save_volume(int volume)
 const char *
 config_poll_source_name(config_poll_source_t source)
 {
-    return (unsigned)source < CONFIG_POLL_COUNT ? polling[source].key : NULL;
+    return (unsigned)source < CONFIG_POLL_COUNT ? poll_source_names[source] : NULL;
 }
 
 uint32_t
-config_poll_interval(config_poll_source_t source)
+config_poll_interval(void)
 {
-    return (unsigned)source < CONFIG_POLL_COUNT ? atomic_load_explicit(&polling[source].seconds, memory_order_relaxed)
-                                                : 0;
+    return atomic_load_explicit(&poll_seconds, memory_order_relaxed);
 }
 
 esp_err_t
-config_set_poll_interval(config_poll_source_t source, uint32_t seconds)
+config_set_poll_interval(uint32_t seconds)
 {
-    if (!poll_interval_valid(source, seconds)) {
+    if (!poll_interval_valid(seconds)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!polling_write_lock) {
@@ -398,20 +395,19 @@ config_set_poll_interval(config_poll_source_t source, uint32_t seconds)
     }
     xSemaphoreTake(polling_write_lock, portMAX_DELAY);
     esp_err_t err = ESP_OK;
-    if (polling[source].write_uncertain || config_poll_interval(source) != seconds) {
+    if (poll_write_uncertain || config_poll_interval() != seconds) {
         nvs_handle_t handle;
         err = nvs_open(POLLING_NAMESPACE, NVS_READWRITE, &handle);
         if (err == ESP_OK) {
-            err = commit_and_close(handle, nvs_set_u32(handle, polling[source].key, seconds));
+            err = commit_and_close(handle, nvs_set_u32(handle, KEY_POLL_INTERVAL, seconds));
         }
         if (err == ESP_OK) {
-            polling[source].write_uncertain = false;
-            atomic_store_explicit(&polling[source].seconds, seconds, memory_order_relaxed);
+            poll_write_uncertain = false;
+            atomic_store_explicit(&poll_seconds, seconds, memory_order_relaxed);
         } else if (err == ESP_ERR_NVS_REMOVE_FAILED) {
             // The new value may take effect after NVS recovery, even though the running value did not change.
-            polling[source].write_uncertain = true;
-            ESP_LOGW(log_tag, "%s interval may change after reboot; NVS write could not be confirmed",
-                     polling[source].key);
+            poll_write_uncertain = true;
+            ESP_LOGW(log_tag, "poll interval may change after reboot; NVS write could not be confirmed");
         }
     }
     xSemaphoreGive(polling_write_lock);

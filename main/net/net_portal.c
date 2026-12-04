@@ -28,7 +28,7 @@ net_ap_ssid(void)
 }
 
 void
-net_portal(void)
+net_portal(time_t (*sleep_deadline)(void))
 {
     // Stop the previous station before starting the independent APSTA scan
     // path.
@@ -75,7 +75,8 @@ net_portal(void)
 
     portal_dns_start();
     ESP_ERROR_CHECK(portal_web_start());
-    portal_web_wait();
+    while (!sleep_deadline() && !portal_web_wait(1000)) {
+    }
     portal_web_stop();
     portal_dns_stop();
     esp_wifi_stop();

@@ -66,20 +66,17 @@ idf.py -p PORT monitor
 - **Wi-Fi signal:** The Wi-Fi icon in the top-right corner of the forecast pages, just left of the battery, has three strength levels. A cross means the device is offline or could not read signal strength. The device samples after obtaining an IP address and then at the configured interval while connected. It does not sample while offline and redraws the icon only when its state changes.
 - **Automatic updates:** Once online, the device fetches weather for the configured city (public-IP location by default) and synchronizes its clock with SNTP. Missing local sensor readings display as `--`. You can ask the assistant about the time, weather, local temperature, humidity, pressure, and device status, or ask it to adjust the volume.
 
-### Polling intervals
+### Polling interval
 
-To change an interval, say “Update the weather every 15 minutes” or “Sample the indoor sensors every two minutes”. To check the current settings, ask “How often does the device collect data?”
+Weather updates, indoor sensor readings, on-screen Wi-Fi signal sampling, and battery voltage sampling share one interval. The default is 30 minutes, and the range is 5 minutes to 6 hours. Existing devices use their saved weather interval.
 
-The assistant sets one interval with `self.device.set_poll_interval` (for example, `{"source":"weather","seconds":900}`) and reads them from `poll_intervals_seconds` in `self.get_device_status`. Successfully saved settings take effect without a reboot and survive restarts.
-
-| Source | Default interval | Allowed range |
-|---|---:|---:|
-| Weather `weather` | 30 minutes | 5 minutes–6 hours |
-| Indoor sensors `sensor` | 10 minutes | 30 seconds–1 hour |
-| On-screen Wi-Fi signal `wifi_rssi` | 30 seconds | 10 seconds–10 minutes |
-| Battery voltage `battery` | 60 seconds | 30 seconds–1 hour |
+Say “Update the weather every 15 minutes” to adjust the shared interval. The assistant calls `self.device.set_poll_interval` (for example, `{"source":"weather","seconds":900}`) and can read the value for all four sources in `poll_intervals_seconds` from `self.get_device_status`. Successfully saved settings take effect without a reboot and survive restarts.
 
 Failed weather requests still use the normal retry backoff. Wi-Fi signal is sampled after reconnecting, and USB or charging state changes trigger an extra battery reading. Asking the assistant for Wi-Fi signal strength is not subject to the display polling interval.
+
+### Overnight deep sleep
+
+Once the device has synchronized its clock and learned the forecast location's time zone, it enters deep sleep from 00:00 to 04:00 local time. Wi-Fi and data collection pause, and the e-paper keeps its last image. The RTC timer wakes the device around 04:00 to reconnect and refresh. Press the page button (GPIO21) to resume normal operation for five minutes before returning to sleep if it is still before 04:00. A cold boot may connect first to learn the time and time zone.
 
 ## Troubleshooting
 

@@ -624,9 +624,8 @@ static void
 update_forecast_date(time_t now)
 {
     forecast_display.first_is_today = false;
-    forecast_display.stale =
-        forecast_display.stamp_set
-        && forecast_is_stale(forecast_display.stamp, esp_timer_get_time(), config_poll_interval(CONFIG_POLL_WEATHER));
+    forecast_display.stale = forecast_display.stamp_set
+                             && forecast_is_stale(forecast_display.stamp, esp_timer_get_time(), config_poll_interval());
     struct tm local;
     char      today[11];
     if (clock_display.local_time && forecast_display.first_date[0] && clock_is_known(now) && local_time_tm(now, &local)

@@ -54,9 +54,9 @@ typedef enum {
 } config_poll_source_t;
 
 const char *config_poll_source_name(config_poll_source_t source);
-uint32_t    config_poll_interval(config_poll_source_t source);
+uint32_t    config_poll_interval(void);
 // The running interval changes only on success. ESP_ERR_NVS_REMOVE_FAILED
 // leaves it unchanged for now, but NVS recovery at reboot may load the new value.
-esp_err_t config_set_poll_interval(config_poll_source_t source, uint32_t seconds);
+esp_err_t config_set_poll_interval(uint32_t seconds);
 
 #endif

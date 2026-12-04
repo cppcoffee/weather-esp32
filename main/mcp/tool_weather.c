@@ -56,7 +56,7 @@ mcp_tool_get_forecast(const esp_mcp_property_list_t *properties, esp_mcp_tool_re
     int64_t                elapsed_us = uptime - copy.stamp.fetched_uptime_us;
     double                 age = elapsed_us > 0 ? (double)elapsed_us / 1000000.0 : 0;
     bool                   fetched_at_known = copy.stamp.fetched_at != 0;
-    uint32_t               refresh_seconds = config_poll_interval(CONFIG_POLL_WEATHER);
+    uint32_t               refresh_seconds = config_poll_interval();
     bool                   stale = forecast_is_stale(copy.stamp, uptime, refresh_seconds);
     cJSON                 *json = cJSON_CreateObject();
     bool                   ok = json && cJSON_AddBoolToObject(json, "available", copy.weather.ok)

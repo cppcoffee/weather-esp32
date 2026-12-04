@@ -23,7 +23,7 @@ mcp_tool_set_poll_interval(const esp_mcp_property_list_t *properties, esp_mcp_to
             cJSON_Delete(json);
             return ESP_ERR_NO_MEM;
         }
-        esp_err_t err = config_set_poll_interval(source, (uint32_t)seconds);
+        esp_err_t err = config_set_poll_interval((uint32_t)seconds);
         if (err != ESP_OK) {
             cJSON_Delete(json);
             return err;

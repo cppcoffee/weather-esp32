@@ -18,6 +18,7 @@
 #include "net.h"
 #include "net_portal.h"
 #include "net_time.h"
+#include "night_sleep.h"
 #include "sdkconfig.h"
 #include "sensor.h"
 #include "ui.h"
@@ -88,6 +89,22 @@ static const char       *log_tag = "app";
 static SemaphoreHandle_t display_lock;
 static QueueHandle_t     button_event_queue;
 static TaskHandle_t      clock_task_handle;
+
+static void
+maybe_enter_night_sleep(void)
+{
+    time_t wake_at = night_sleep_wake_time();
+    if (!wake_at) {
+        return;
+    }
+    if (display_lock) {
+        xSemaphoreTake(display_lock, portMAX_DELAY);
+    }
+    night_sleep_enter(wake_at);
+    if (display_lock) {
+        xSemaphoreGive(display_lock);
+    }
+}
 
 enum {
     CLOCK_WAKE = 1u << 0,
@@ -214,7 +231,7 @@ update_weather_alerts(const struct app_state *app)
     unsigned                  alerts = 0;
     if (settings->rain_percent && app->have_weather
         && weather_rain_alert(&app->shown, app->stamp, settings->rain_percent, net_synchronized_time(),
-                              esp_timer_get_time(), config_poll_interval(CONFIG_POLL_WEATHER)))
+                              esp_timer_get_time(), config_poll_interval()))
     {
         alerts |= UI_ALERT_RAIN;
     }
@@ -289,9 +306,9 @@ set_network_busy(struct app_state *app, bool busy)
 }
 
 static int64_t
-poll_interval_us(config_poll_source_t source)
+poll_interval_us(void)
 {
-    return (int64_t)config_poll_interval(source) * 1000000;
+    return (int64_t)config_poll_interval() * 1000000;
 }
 
 // While the main task blocks on network I/O, its display data stays stable.
@@ -312,13 +329,13 @@ clock_task(void *arg)
         (void)xTaskNotifyWait(0, UINT32_MAX, &events, pdMS_TO_TICKS(1000));
 
         int64_t      now_us = esp_timer_get_time();
+        int64_t      interval_us = poll_interval_us();
         net_status_t wifi = {0};
         bool         wifi_online = net_has_ip();
         // GOT_IP stays pending even if a whole reconnect happens during a display refresh.
-        bool wifi_polled = wifi_online != last_wifi_online
-                           || (wifi_online
-                               && ((events & CLOCK_WIFI_GOT_IP)
-                                   || now_us - last_wifi_poll_us >= poll_interval_us(CONFIG_POLL_WIFI_RSSI)));
+        bool wifi_polled =
+            wifi_online != last_wifi_online
+            || (wifi_online && ((events & CLOCK_WIFI_GOT_IP) || now_us - last_wifi_poll_us >= interval_us));
         if (wifi_polled) {
             last_wifi_online = wifi_online;
             last_wifi_poll_us = now_us;
@@ -329,7 +346,7 @@ clock_task(void *arg)
 
         sensor_reading_t sampled = {0};
         bool             sensor_polled = false;
-        if (now_us - last_sensor_us >= poll_interval_us(CONFIG_POLL_SENSOR)) {
+        if (now_us - last_sensor_us >= interval_us) {
             last_sensor_us = now_us;
             (void)sensor_read(&sampled);
             device_mcp_publish_sensor(&sampled);
@@ -337,7 +354,7 @@ clock_task(void *arg)
         }
 
         battery_status_t sampled_battery = {0};
-        bool             sample_adc = (now_us - last_battery_adc_us >= poll_interval_us(CONFIG_POLL_BATTERY));
+        bool             sample_adc = now_us - last_battery_adc_us >= interval_us;
         (void)battery_read(&sampled_battery, sample_adc);
         if (sampled_battery.usb_present != last_usb || sampled_battery.charging != last_charging) {
             last_usb = sampled_battery.usb_present;
@@ -427,8 +444,10 @@ load_weather_settings(struct app_state *app)
 static void
 run_portal(struct app_state *app)
 {
+    maybe_enter_night_sleep();
     show_portal();
-    net_portal();
+    net_portal(night_sleep_wake_time);
+    maybe_enter_night_sleep();
     load_weather_settings(app);
     xQueueReset(button_event_queue);
 }
@@ -495,14 +514,17 @@ wait_serviced(unsigned ms, struct app_state *app)
     TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(ms);
 
     for (;;) {
+        maybe_enter_night_sleep();
         TickType_t now = xTaskGetTickCount();
         TickType_t remaining = (int32_t)(deadline - now) > 0 ? (deadline - now) : 0;
-
-        if (xQueueReceive(button_event_queue, &event, remaining) != pdTRUE) {
+        if (!remaining) {
             return false;
         }
 
-        if (handle_button_event(app, event)) {
+        TickType_t check_interval = pdMS_TO_TICKS(1000);
+        if (xQueueReceive(button_event_queue, &event, remaining < check_interval ? remaining : check_interval) == pdTRUE
+            && handle_button_event(app, event))
+        {
             return true;
         }
     }
@@ -526,6 +548,7 @@ run_connect_phase(struct app_state *app)
         set_status(app, UI_STATUS_CONNECTING, 0, true);
     }
 
+    maybe_enter_night_sleep();
     set_network_busy(app, true);
     bool connected = net_try_stored(CONNECT_TIMEOUT_MS);
     set_network_busy(app, false);
@@ -584,7 +607,7 @@ wait_weather_refresh(struct app_state *app, int64_t fetched_us)
 {
     // Recheck the configured deadline without adding another timer or event source.
     for (;;) {
-        int64_t remaining_us = fetched_us + poll_interval_us(CONFIG_POLL_WEATHER) - esp_timer_get_time();
+        int64_t remaining_us = fetched_us + poll_interval_us() - esp_timer_get_time();
         if (remaining_us <= 0) {
             return false;
         }
@@ -623,6 +646,7 @@ run_weather_phase(struct app_state *app)
     xSemaphoreTake(display_lock, portMAX_DELAY);
     if (updated) {
         net_apply_tz(app->w.utc_offset);
+        night_sleep_set_utc_offset(app->w.utc_offset);
         app->have_weather = true;
         app->retrying = false;
         app->retry_attempt = 0;
@@ -633,6 +657,7 @@ run_weather_phase(struct app_state *app)
     } else {
         if (!app->have_weather && app->w.tz_known) {
             net_apply_tz(app->w.utc_offset);
+            night_sleep_set_utc_offset(app->w.utc_offset);
             app->shown.utc_offset = app->w.utc_offset;
             app->shown.tz_known = true;
         }
@@ -648,6 +673,7 @@ run_weather_phase(struct app_state *app)
     xSemaphoreGive(display_lock);
 
     voice_weather_end();
+    maybe_enter_night_sleep();
     start_voice();
     voice_net_ready();
     present(app);
@@ -691,6 +717,9 @@ app_main(void)
 {
     ESP_LOGI(log_tag, "boot: reset %s, free heap %u", reset_reason_name(esp_reset_reason()),
              (unsigned)esp_get_free_heap_size());
+
+    night_sleep_init();
+    maybe_enter_night_sleep();
 
     display_lock = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(display_lock != NULL ? ESP_OK : ESP_ERR_NO_MEM);
@@ -776,6 +805,7 @@ app_main(void)
     on_voice_feedback();
 
     for (;;) {
+        maybe_enter_night_sleep();
         switch (app.phase) {
         case APP_PHASE_CONNECT:
             run_connect_phase(&app);

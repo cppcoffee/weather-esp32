@@ -38,8 +38,9 @@ mcp_tool_get_device_status(const esp_mcp_property_list_t *properties, esp_mcp_to
         && (net.connected ? cJSON_AddNumberToObject(wifi, "rssi", net.rssi) : cJSON_AddNullToObject(wifi, "rssi"));
     cJSON *intervals = ok ? cJSON_AddObjectToObject(json, "poll_intervals_seconds") : NULL;
     ok = intervals != NULL;
+    uint32_t seconds = config_poll_interval();
     for (config_poll_source_t source = 0; ok && source < CONFIG_POLL_COUNT; ++source) {
-        ok = cJSON_AddNumberToObject(intervals, config_poll_source_name(source), config_poll_interval(source)) != NULL;
+        ok = cJSON_AddNumberToObject(intervals, config_poll_source_name(source), seconds) != NULL;
     }
     return mcp_send_json(result, json, ok);
 }

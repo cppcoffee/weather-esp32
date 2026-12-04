@@ -1,6 +1,7 @@
 idf_component_register(SRCS "main.c"
                             "battery.c"
                             "config.c"
+                            "night_sleep.c"
                             "mcp/device_mcp.c"
                             "mcp/device_snapshot.c"
                             "mcp/tool_time.c"
@@ -34,7 +35,7 @@ idf_component_register(SRCS "main.c"
                        INCLUDE_DIRS "." "net" "ui" "voice" "weather"
                        EMBED_TXTFILES "web/index.html"
                        REQUIRES esp_adc esp_codec_dev esp_xiaozhi mcp-c-sdk espressif__cjson espressif__button k0i05__esp_ahtxx k0i05__esp_bmp280 esp_driver_i2c esp_driver_i2s esp_driver_spi esp_driver_gpio esp_timer esp_wifi esp_netif esp_event esp_http_client esp_http_server esp-tls mbedtls nvs_flash dns_server http_parser
-                       PRIV_REQUIRES esp-sr)
+                       PRIV_REQUIRES esp-sr esp_hw_support)
 
 # Opus comes from the namespace-prefixed managed component; require it by its real name.
 idf_build_get_property(build_components BUILD_COMPONENTS)
