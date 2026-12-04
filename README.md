@@ -1,5 +1,7 @@
 # weather-esp32
 
+简体中文 | [English](README.en.md)
+
 ESP32-S3 + 2.9" 墨水屏（SSD1680，296×128）天气与 AI 语音面板（ESP-IDF / C）。支持 5 天预报、从当前小时起的 10 小时逐时预报、SNTP 时钟、本地温湿度气压监测、网页配网，以及本地唤醒（WakeNet）语音问答。
 
 配套自建语音服务端见 [`xiaozhi-server-rs`](https://github.com/cppcoffee/xiaozhi-server-rs)。
