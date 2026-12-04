@@ -39,4 +39,8 @@ void voice_weather_end(void);
 // idle, or hangs up cleanly when a conversation is active.
 void voice_toggle_chat(void);
 
+// Set or replace the pending music selection for the active voice reply.
+// NULL or empty selects the next track. MCP only; ESP_OK means queued, not playing.
+esp_err_t voice_request_music(const char *id);
+
 #endif

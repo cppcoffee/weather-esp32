@@ -17,6 +17,7 @@ typedef enum {
     VOICE_STATE_FOLLOWUP,
     VOICE_STATE_WAITING,
     VOICE_STATE_SPEAKING,
+    VOICE_STATE_MUSIC,
     VOICE_STATE_ERROR,
 } voice_state_t;
 

@@ -7,9 +7,8 @@
 
 #include "weather_settings.h"
 
-#define WEATHER_DAYS           5
-#define WEATHER_HOURS          21 // the current local hour plus the next 20
-#define FORECAST_STALE_SECONDS (30 * 60)
+#define WEATHER_DAYS  5
+#define WEATHER_HOURS 21 // the current local hour plus the next 20
 
 typedef struct {
     time_t  fetched_at; // UTC, zero if the clock was unsynchronized at fetch time
@@ -18,10 +17,10 @@ typedef struct {
 } forecast_stamp_t;
 
 static inline bool
-forecast_is_stale(forecast_stamp_t stamp, int64_t uptime_us)
+forecast_is_stale(forecast_stamp_t stamp, int64_t uptime_us, uint32_t refresh_seconds)
 {
     return stamp.retrying || stamp.fetched_at == 0
-           || uptime_us - stamp.fetched_uptime_us >= (int64_t)FORECAST_STALE_SECONDS * 1000000;
+           || uptime_us - stamp.fetched_uptime_us >= (int64_t)refresh_seconds * 1000000;
 }
 
 typedef struct {
@@ -47,10 +46,10 @@ typedef struct {
 } weather_current_t;
 
 typedef struct {
-    int   date; // local YYYYMMDD, retained from the API for midnight/DST
-                // transitions
-    int   hour; // local hour from the API timestamp, 0..23 (may wrap past
-                // midnight)
+    int date; // local YYYYMMDD, retained from the API for midnight/DST
+              // transitions
+    int hour; // local hour from the API timestamp, 0..23 (may wrap past
+              // midnight)
     float temperature_c;
     int   code;
     float precip_probability; // 0..100% for that hour
@@ -78,6 +77,7 @@ bool weather_update(weather_t *w, forecast_stamp_t *fetched, const weather_setti
 int weather_hour_index(const weather_hour_t hours[WEATHER_HOURS], int utc_offset, time_t fetched_at, time_t at);
 
 // Check the next three future hourly points in a fresh forecast. Zero disables.
-bool weather_rain_alert(const weather_t *w, forecast_stamp_t stamp, unsigned threshold, time_t now, int64_t uptime_us);
+bool weather_rain_alert(const weather_t *w, forecast_stamp_t stamp, unsigned threshold, time_t now, int64_t uptime_us,
+                        uint32_t refresh_seconds);
 
 #endif

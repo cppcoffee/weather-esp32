@@ -1,6 +1,6 @@
 #include "voice.h"
 #include "config.h"
-#include "device_mcp.h"
+#include "mcp/device_mcp.h"
 #include "voice_settings.h"
 
 #include <string.h>
@@ -25,6 +25,7 @@
 #include "voice_capture.h"
 #include "voice_feedback.h"
 #include "voice_internal.h"
+#include "voice_music.h"
 
 static const char *log_tag = "voice";
 static const char *wake_word = "小鹿小鹿";
@@ -51,6 +52,9 @@ static struct {
     OpusDecoder              *decoder;
     bool                      cleanup_pending;
 } session;
+
+// MCP writes during a reply; voice_task reads only after stopping that session.
+static char requested_music_id[MUSIC_ID_CAP];
 
 // Only voice_task touches Opus and PCM. Encoding and decoding therefore share
 // one per-task Opus pseudostack, as well as these PCM buffers.
@@ -111,7 +115,7 @@ on_event(esp_xiaozhi_chat_event_t event, void *data, void *ctx)
         // Sticky until the next turn: a fast start/stop must still end
         // recording.
         if (state->state == ESP_XIAOZHI_CHAT_TTS_STATE_START) {
-            xEventGroupClearBits(voice_events, VOICE_BIT_ABORT_DRAIN | VOICE_BIT_TTS_STOPPED);
+            xEventGroupClearBits(voice_events, VOICE_BIT_ABORT_DRAIN | VOICE_BIT_TTS_STOPPED | VOICE_BIT_MUSIC_REQUEST);
             xEventGroupSetBits(voice_events, VOICE_BIT_TTS_STARTED);
         } else if (state->state == ESP_XIAOZHI_CHAT_TTS_STATE_STOP) {
             xEventGroupClearBits(voice_events, VOICE_BIT_ABORT_DRAIN);
@@ -171,7 +175,7 @@ on_chat_lifecycle(void *arg, esp_event_base_t base, int32_t id, void *data)
 static void
 close_session(void)
 {
-    xEventGroupClearBits(voice_events, VOICE_BIT_RECEIVING);
+    xEventGroupClearBits(voice_events, VOICE_BIT_RECEIVING | VOICE_BIT_MUSIC_REQUEST);
     if (session.chat != 0) {
         // A failed stop may leave callbacks live: retain all their resources
         // and retry.
@@ -265,11 +269,7 @@ open_session(void)
     config.has_mqtt_config = false;
     config.has_websocket_config = true; // prepare_service saves the server's parameters in NVS.
     xEventGroupClearBits(voice_events, VOICE_BIT_WS_READY | VOICE_TURN_BITS | VOICE_BIT_HANGUP);
-    esp_err_t err = esp_mcp_create(&session.mcp);
-    if (err != ESP_OK) {
-        goto failed;
-    }
-    err = device_mcp_register(session.mcp);
+    esp_err_t err = device_mcp_create(&session.mcp);
     if (err != ESP_OK) {
         goto failed;
     }
@@ -335,6 +335,46 @@ turn_can_continue(void)
 {
     EventBits_t bits = xEventGroupGetBits(voice_events);
     return VOICE_NETWORK_READY(bits) && !(bits & VOICE_END_BITS);
+}
+
+// The tool queues a request; only the voice task can commit it after draining TTS.
+static bool
+music_reply_ready(EventBits_t bits)
+{
+    const EventBits_t ready = VOICE_BIT_MUSIC_REQUEST | VOICE_BIT_RECEIVING | VOICE_BIT_TTS_STOPPED;
+    return VOICE_NETWORK_READY(bits) && (bits & ready) == ready
+           && !(bits & (VOICE_END_BITS | VOICE_BIT_INTERRUPT | VOICE_BIT_ABORT_DRAIN));
+}
+
+static esp_err_t
+play_opus(OpusDecoder *decoder, const uint8_t *packet, int len, bool unmute, bool full_frame)
+{
+    int samples = opus_decode(decoder, packet, len, voice_buffers.mono, VOICE_FRAME_SAMPLES, 0);
+    if (full_frame && samples != VOICE_FRAME_SAMPLES) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    if (samples <= 0) {
+        ESP_LOGW(log_tag, "opus decode failed: %d", samples);
+        return ESP_FAIL;
+    }
+    voice_mono_to_stereo(voice_buffers.mono, voice_buffers.stereo, (size_t)samples);
+    const size_t bytes = (size_t)samples * 2 * sizeof(int16_t);
+    size_t       written = 0;
+    esp_err_t    err = unmute ? audio_set_mute(false) : ESP_OK;
+    if (err == ESP_OK) {
+        err = audio_write(voice_buffers.stereo, bytes, &written);
+    }
+    if (err != ESP_OK || written != bytes) {
+        return ESP_FAIL;
+    }
+#if !AUDIO_USE_ES7210_AEC
+    size_t ref_bytes = (size_t)samples * sizeof(int16_t);
+    if (xStreamBufferSpacesAvailable(playback_ref_stream) < ref_bytes) {
+        xStreamBufferReset(playback_ref_stream);
+    }
+    xStreamBufferSend(playback_ref_stream, voice_buffers.mono, ref_bytes, 0);
+#endif
+    return ESP_OK;
 }
 
 static bool
@@ -470,7 +510,7 @@ run_turn(void)
         // Server aborted TTS on barge-in: drop queued audio and mute right away.
         if ((bits & VOICE_BIT_TTS_STOPPED) && (bits & VOICE_BIT_SPEECH)) {
             xQueueReset(rx_audio_queue);
-            xEventGroupClearBits(voice_events, VOICE_BIT_TTS_STARTED | VOICE_BIT_TTS_STOPPED);
+            xEventGroupClearBits(voice_events, VOICE_BIT_TTS_STARTED | VOICE_BIT_TTS_STOPPED | VOICE_BIT_MUSIC_REQUEST);
             opus_decoder_ctl(session.decoder, OPUS_RESET_STATE);
             if (speaking || mute_at != 0) {
                 audio_set_mute(true);
@@ -485,21 +525,9 @@ run_turn(void)
         }
 
         if (xQueueReceive(rx_audio_queue, &voice_buffers.packet, 0) == pdTRUE) {
-            int samples = opus_decode(session.decoder, voice_buffers.packet.data, voice_buffers.packet.len,
-                                      voice_buffers.mono, VOICE_FRAME_SAMPLES, 0);
-            if (samples <= 0) {
-                ESP_LOGW(log_tag, "opus decode failed: %d", samples);
-                err = ESP_FAIL;
-                break;
-            }
-            voice_mono_to_stereo(voice_buffers.mono, voice_buffers.stereo, (size_t)samples);
-            size_t    written = 0;
-            esp_err_t write_err = (speaking || mute_at != 0) ? ESP_OK : audio_set_mute(false);
-            if (write_err == ESP_OK) {
-                write_err = audio_write(voice_buffers.stereo, (size_t)samples * 4, &written);
-            }
-            if (write_err != ESP_OK || written != (size_t)samples * 4) {
-                err = ESP_FAIL;
+            err = play_opus(session.decoder, voice_buffers.packet.data, voice_buffers.packet.len,
+                            !speaking && mute_at == 0, false);
+            if (err != ESP_OK) {
                 break;
             }
             if (!speaking) {
@@ -513,6 +541,17 @@ run_turn(void)
             last_rx_audio = xTaskGetTickCount();
             last_activity = last_rx_audio;
         } else if (bits & VOICE_BIT_TTS_STOPPED) {
+            if (music_reply_ready(bits)) {
+                if (speaking) {
+                    bits = xEventGroupWaitBits(voice_events, VOICE_END_BITS | VOICE_BIT_SPEECH, pdFALSE, pdFALSE,
+                                               pdMS_TO_TICKS(AUDIO_PLAYBACK_TAIL_MS) + 1);
+                }
+                if (music_reply_ready(bits) && !(bits & VOICE_BIT_SPEECH)) {
+                    xEventGroupSetBits(voice_events, VOICE_BIT_MUSIC);
+                    break;
+                }
+                xEventGroupClearBits(voice_events, VOICE_BIT_MUSIC_REQUEST);
+            }
             xEventGroupClearBits(voice_events, VOICE_BIT_TTS_STARTED | VOICE_BIT_TTS_STOPPED);
             opus_decoder_ctl(session.decoder, OPUS_RESET_STATE);
             if (speaking) {
@@ -644,7 +683,7 @@ play_response(bool *played)
         if (xEventGroupGetBits(voice_events) & VOICE_BIT_INTERRUPT) {
             // The next listening iteration drops queued packets before it
             // accepts audio again.
-            xEventGroupClearBits(voice_events, VOICE_BIT_RECEIVING);
+            xEventGroupClearBits(voice_events, VOICE_BIT_RECEIVING | VOICE_BIT_MUSIC_REQUEST);
             err = ESP_OK;
             break;
         }
@@ -653,27 +692,12 @@ play_response(bool *played)
                 err = ESP_FAIL;
                 break;
             }
-            int samples = opus_decode(session.decoder, voice_buffers.packet.data, voice_buffers.packet.len,
-                                      voice_buffers.mono, VOICE_FRAME_SAMPLES, 0);
-            if (samples <= 0) {
-                ESP_LOGW(log_tag, "opus decode failed: %d", samples);
-                err = ESP_FAIL;
+            esp_err_t write_err =
+                play_opus(session.decoder, voice_buffers.packet.data, voice_buffers.packet.len, !received_audio, false);
+            if (write_err != ESP_OK) {
+                err = write_err;
                 break;
             }
-            voice_mono_to_stereo(voice_buffers.mono, voice_buffers.stereo, (size_t)samples);
-            size_t    written = 0;
-            esp_err_t write_err = received_audio ? ESP_OK : audio_set_mute(false);
-            if (write_err == ESP_OK) {
-                write_err = audio_write(voice_buffers.stereo, (size_t)samples * 4, &written);
-            }
-            if (write_err != ESP_OK || written != (size_t)samples * 4) {
-                err = ESP_FAIL;
-                break;
-            }
-            if (xStreamBufferSpacesAvailable(playback_ref_stream) < (size_t)samples * sizeof(int16_t)) {
-                xStreamBufferReset(playback_ref_stream);
-            }
-            xStreamBufferSend(playback_ref_stream, voice_buffers.mono, (size_t)samples * sizeof(int16_t), 0);
             if (!received_audio) {
                 ESP_LOGI(log_tag, "first reply PCM after %lu ms",
                          (unsigned long)(xTaskGetTickCount() - last_audio) * portTICK_PERIOD_MS);
@@ -789,7 +813,15 @@ run_turn(void)
         }
         xEventGroupClearBits(voice_events, VOICE_BIT_ARMED);
         xStreamBufferReset(playback_ref_stream);
-        interrupted = (xEventGroupGetBits(voice_events) & VOICE_BIT_INTERRUPT) != 0;
+        EventBits_t bits = xEventGroupGetBits(voice_events);
+        if (music_reply_ready(bits)) {
+            xEventGroupSetBits(voice_events, VOICE_BIT_MUSIC);
+            break;
+        }
+        interrupted = (bits & VOICE_BIT_INTERRUPT) != 0;
+        if (interrupted) {
+            xEventGroupClearBits(voice_events, VOICE_BIT_MUSIC_REQUEST);
+        }
         if (interrupted || played) {
             empty_turns = 0;
             followup = !interrupted;
@@ -826,15 +858,88 @@ finish_wake(void)
     }
 }
 
+#define MUSIC_CANCEL_BITS (VOICE_BIT_TRIGGER | VOICE_BIT_BTN_WAKE | VOICE_BIT_RESET | VOICE_BIT_LINK_LOST)
+
+struct music_playback {
+    OpusDecoder *decoder;
+    bool         played;
+};
+
+static bool
+music_active(void)
+{
+    EventBits_t bits = xEventGroupGetBits(voice_events);
+    return VOICE_NETWORK_READY(bits) && (bits & VOICE_BIT_MUSIC) && !(bits & MUSIC_CANCEL_BITS);
+}
+
+static esp_err_t
+write_music_frame(void *ctx, const uint8_t *packet, size_t len)
+{
+    struct music_playback *playback = ctx;
+    esp_err_t              err = play_opus(playback->decoder, packet, (int)len, !playback->played, true);
+    if (err == ESP_OK && !playback->played) {
+        playback->played = true;
+        if (music_active()) {
+            voice_feedback_publish(VOICE_STATE_MUSIC, NULL);
+        }
+    }
+    return err;
+}
+
+static void
+play_music(size_t *next_song)
+{
+    int                   opus_error;
+    struct music_playback playback = {.decoder = opus_decoder_create(VOICE_SAMPLE_RATE, 1, &opus_error)};
+    if (!playback.decoder) {
+        ESP_LOGW(log_tag, "music decoder: %s", opus_strerror(opus_error));
+        xEventGroupClearBits(voice_events, VOICE_BIT_MUSIC);
+        return;
+    }
+    voice_feedback_t previous = voice_feedback_get();
+#if !AUDIO_USE_ES7210_AEC
+    xStreamBufferReset(playback_ref_stream);
+#endif
+    const voice_music_output_t output = {.active = music_active, .write_frame = write_music_frame, .ctx = &playback};
+    net_set_wifi_low_latency(true);
+    esp_err_t err = voice_music_play(requested_music_id, next_song, voice_buffers.packet.data, &output);
+    bool      active = music_active();
+    if (err != ESP_OK && active) {
+        ESP_LOGW(log_tag, "music playback failed: %s", esp_err_to_name(err));
+    }
+    const TickType_t tail = pdMS_TO_TICKS(AUDIO_PLAYBACK_TAIL_MS) + 1;
+    const TickType_t drain_start = xTaskGetTickCount();
+    if (playback.played && err == ESP_OK && active) {
+        xEventGroupWaitBits(voice_events, MUSIC_CANCEL_BITS, pdFALSE, pdFALSE, tail);
+    }
+    audio_set_mute(true);
+    // If interrupted, finish the same DMA drain window while muted.
+    TickType_t elapsed = xTaskGetTickCount() - drain_start;
+    if (playback.played && elapsed < tail) {
+        vTaskDelay(tail - elapsed);
+    }
+#if !AUDIO_USE_ES7210_AEC
+    xStreamBufferReset(playback_ref_stream);
+#endif
+    opus_decoder_destroy(playback.decoder);
+    net_set_wifi_low_latency(false);
+    xEventGroupClearBits(voice_events, VOICE_BIT_MUSIC);
+    if (VOICE_LOCAL_READY(xEventGroupGetBits(voice_events)) && voice_feedback_get().state == VOICE_STATE_MUSIC) {
+        voice_feedback_publish(previous.state,
+                               previous.state == VOICE_STATE_ACTIVATION ? previous.activation_code : NULL);
+    }
+}
+
 static void
 voice_task(void *arg)
 {
     (void)arg;
-    const EventBits_t work = VOICE_BIT_TRIGGER | VOICE_BIT_RESET | VOICE_BIT_LINK_LOST;
+    const EventBits_t work = VOICE_BIT_TRIGGER | VOICE_BIT_RESET | VOICE_BIT_LINK_LOST | VOICE_BIT_MUSIC;
     const TickType_t  retry_interval = pdMS_TO_TICKS(VOICE_RETRY_MS);
     bool              service_ready = false;
     bool              service_checked = false;
     TickType_t        last_service_check = 0;
+    size_t            next_song = 0;
     for (;;) {
         if (session.cleanup_pending) {
             xSemaphoreTake(network_lock, portMAX_DELAY);
@@ -854,7 +959,8 @@ voice_task(void *arg)
         if (bits & VOICE_BIT_RESET) {
             service_ready = false;
             service_checked = false;
-            xEventGroupClearBits(voice_events, VOICE_BIT_RESET | VOICE_BIT_LINK_LOST);
+            xEventGroupClearBits(voice_events,
+                                 VOICE_BIT_RESET | VOICE_BIT_LINK_LOST | VOICE_BIT_MUSIC | VOICE_BIT_MUSIC_REQUEST);
             finish_wake();
             if (VOICE_LOCAL_READY(xEventGroupGetBits(voice_events))) {
                 voice_feedback_publish(VOICE_STATE_READY, NULL);
@@ -864,7 +970,7 @@ voice_task(void *arg)
             continue;
         }
         if (bits & VOICE_BIT_LINK_LOST) {
-            xEventGroupClearBits(voice_events, VOICE_BIT_LINK_LOST);
+            xEventGroupClearBits(voice_events, VOICE_BIT_LINK_LOST | VOICE_BIT_MUSIC | VOICE_BIT_MUSIC_REQUEST);
             continue;
         }
         if (!(bits & VOICE_BIT_ENABLED)) {
@@ -874,6 +980,7 @@ voice_task(void *arg)
 
         bool woke = (bits & VOICE_BIT_TRIGGER) != 0;
         if (!(bits & VOICE_BIT_NET)) {
+            xEventGroupClearBits(voice_events, VOICE_BIT_MUSIC);
             TickType_t  wait = woke ? pdMS_TO_TICKS(VOICE_NETWORK_WAIT_MS) : portMAX_DELAY;
             EventBits_t mask = woke ? VOICE_BIT_NET | VOICE_BIT_RESET | VOICE_BIT_HANGUP : work | VOICE_BIT_NET;
             if (woke) {
@@ -888,6 +995,15 @@ voice_task(void *arg)
                 finish_wake();
             }
             continue;
+        }
+
+        if (bits & VOICE_BIT_MUSIC) {
+            // Music owns only the speaker, not the weather network lock.
+            if (music_active()) {
+                play_music(&next_song);
+                continue;
+            }
+            xEventGroupClearBits(voice_events, VOICE_BIT_MUSIC);
         }
 
         if (!woke) {
@@ -946,6 +1062,11 @@ voice_task(void *arg)
                     }
                     esp_err_t err = run_turn();
                     bits = xEventGroupGetBits(voice_events);
+                    if ((bits & VOICE_BIT_MUSIC)
+                        && (err != ESP_OK || !VOICE_NETWORK_READY(bits) || (bits & VOICE_END_BITS)))
+                    {
+                        xEventGroupClearBits(voice_events, VOICE_BIT_MUSIC);
+                    }
                     if (err != ESP_OK && !(bits & (VOICE_BIT_HANGUP | VOICE_BIT_RESET | VOICE_BIT_LINK_LOST))) {
                         ESP_LOGW(log_tag, "turn failed: %s", esp_err_to_name(err));
                     }
@@ -1113,7 +1234,8 @@ voice_net_pause(void)
         xEventGroupClearBits(voice_events, VOICE_BIT_ENABLED | VOICE_BIT_CHECK_INFO | VOICE_BIT_NET | VOICE_BIT_TRIGGER
                                                | VOICE_BIT_RECEIVING | VOICE_BIT_ARMED | VOICE_BIT_CAPTURE
                                                | VOICE_BIT_INTERRUPT | VOICE_BIT_BTN_WAKE | VOICE_BIT_CHIME
-                                               | VOICE_BIT_FOLLOWUP | VOICE_BIT_SPEECH | VOICE_BIT_LOCAL_EOS);
+                                               | VOICE_BIT_FOLLOWUP | VOICE_BIT_SPEECH | VOICE_BIT_LOCAL_EOS
+                                               | VOICE_BIT_MUSIC | VOICE_BIT_MUSIC_REQUEST);
         voice_feedback_publish(VOICE_STATE_WAIT_NETWORK, NULL);
         xEventGroupSetBits(voice_events, VOICE_BIT_RESET);
     }
@@ -1140,6 +1262,32 @@ voice_toggle_chat(void)
     if (bits & VOICE_BIT_ARMED) {
         xEventGroupSetBits(voice_events, VOICE_BIT_BTN_WAKE);
     }
+}
+
+esp_err_t
+voice_request_music(const char *id)
+{
+    if (voice_events == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!id) {
+        id = "";
+    }
+    size_t len = strnlen(id, sizeof(requested_music_id));
+    if (len == sizeof(requested_music_id)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    // xiaozhi-server-rs sends TTS start before it calls reply tools.
+    const EventBits_t active_reply = VOICE_BIT_RECEIVING | VOICE_BIT_TTS_STARTED;
+    EventBits_t       bits = xEventGroupGetBits(voice_events);
+    if (!VOICE_NETWORK_READY(bits) || (bits & active_reply) != active_reply
+        || (bits & (VOICE_END_BITS | VOICE_BIT_INTERRUPT | VOICE_BIT_ABORT_DRAIN | VOICE_BIT_TTS_STOPPED)))
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+    memcpy(requested_music_id, id, len + 1);
+    xEventGroupSetBits(voice_events, VOICE_BIT_MUSIC_REQUEST);
+    return ESP_OK;
 }
 
 bool

@@ -3,7 +3,6 @@
 #include "button.h"
 #include "button_gpio.h"
 #include "config.h"
-#include "device_mcp.h"
 #include "driver/gpio.h"
 #include "epd.h"
 #include "esp_err.h"
@@ -15,6 +14,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "iot_button.h"
+#include "mcp/device_mcp.h"
 #include "net.h"
 #include "net_portal.h"
 #include "net_time.h"
@@ -46,11 +46,10 @@ _Static_assert(VOICE_LED_GPIO != BUTTON_GPIO && VOICE_LED_GPIO != VOICE_BUTTON_G
 #define BOOT_WAIT_MS       5000 // let the router/DHCP come up before the first attempt
 #define CONNECT_TIMEOUT_MS 25000
 #define RESET_NOTICE_MS    1000
-#define REFRESH_S          (30 * 60)
-#define RETRY_MIN_S        5
-#define RETRY_MAX_S        60
-#define SENSOR_POLL_US     (10LL * 60 * 1000000)
-#define BATTERY_ADC_US     (60LL * 1000000)
+
+#define RETRY_MIN_S 5
+#define RETRY_MAX_S 60
+
 
 enum app_view {
     VIEW_DAILY,
@@ -64,9 +63,9 @@ enum app_phase {
 
 // Everything the button handlers need to repaint the current page.
 struct app_state {
-    weather_t          w;     // result of the last update; w.ok is false before the first success
-    weather_t          shown; // last good forecast, kept because weather_update resets w
-                              // on failure
+    weather_t w;     // result of the last update; w.ok is false before the first success
+    weather_t shown; // last good forecast, kept because weather_update resets w
+                     // on failure
     forecast_stamp_t   stamp;
     weather_settings_t weather_settings;
     sensor_reading_t   sensor;
@@ -90,13 +89,24 @@ static SemaphoreHandle_t display_lock;
 static QueueHandle_t     button_event_queue;
 static TaskHandle_t      clock_task_handle;
 
+enum {
+    CLOCK_WAKE = 1u << 0,
+    CLOCK_WIFI_GOT_IP = 1u << 1,
+};
+
 static void
-notify_clock_task(void)
+notify_clock_task(uint32_t reason)
 {
     TaskHandle_t handle = clock_task_handle;
     if (handle != NULL) {
-        xTaskNotifyGive(handle);
+        (void)xTaskNotify(handle, reason, eSetBits);
     }
+}
+
+static void
+on_ip_change(bool ready)
+{
+    notify_clock_task(ready ? CLOCK_WIFI_GOT_IP : CLOCK_WAKE);
 }
 
 static bool
@@ -117,7 +127,7 @@ static void
 on_voice_feedback(void)
 {
     sync_voice_led();
-    notify_clock_task();
+    notify_clock_task(CLOCK_WAKE);
 }
 
 static void
@@ -152,7 +162,7 @@ enqueue_button(enum app_button event)
     if (xQueueSend(button_event_queue, &event, 0) != pdTRUE) {
         return false;
     }
-    notify_clock_task();
+    notify_clock_task(CLOCK_WAKE);
     return true;
 }
 
@@ -221,7 +231,7 @@ update_weather_alerts(const struct app_state *app)
     unsigned                  alerts = 0;
     if (settings->rain_percent && app->have_weather
         && weather_rain_alert(&app->shown, app->stamp, settings->rain_percent, net_synchronized_time(),
-                              esp_timer_get_time()))
+                              esp_timer_get_time(), config_poll_interval(CONFIG_POLL_WEATHER)))
     {
         alerts |= UI_ALERT_RAIN;
     }
@@ -305,6 +315,12 @@ set_network_busy(struct app_state *app, bool busy)
     xSemaphoreGive(display_lock);
 }
 
+static int64_t
+poll_interval_us(config_poll_source_t source)
+{
+    return (int64_t)config_poll_interval(source) * 1000000;
+}
+
 // While the main task blocks on network I/O, its display data stays stable.
 // The clock can use that snapshot for taps. WiFi resets still belong to main.
 static void
@@ -313,16 +329,34 @@ clock_task(void *arg)
     struct app_state *app = arg;
     int64_t           last_sensor_us = esp_timer_get_time();
     int64_t           last_battery_adc_us = last_sensor_us;
+    int64_t           last_wifi_poll_us = last_sensor_us;
+    bool              last_wifi_online = false;
     bool              last_usb = app->battery.usb_present;
     bool              last_charging = app->battery.charging;
 
     for (;;) {
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        uint32_t events = 0;
+        (void)xTaskNotifyWait(0, UINT32_MAX, &events, pdMS_TO_TICKS(1000));
+
+        int64_t      now_us = esp_timer_get_time();
+        net_status_t wifi = {0};
+        bool         wifi_online = net_has_ip();
+        // GOT_IP stays pending even if a whole reconnect happens during a display refresh.
+        bool wifi_polled = wifi_online != last_wifi_online
+                           || (wifi_online
+                               && ((events & CLOCK_WIFI_GOT_IP)
+                                   || now_us - last_wifi_poll_us >= poll_interval_us(CONFIG_POLL_WIFI_RSSI)));
+        if (wifi_polled) {
+            last_wifi_online = wifi_online;
+            last_wifi_poll_us = now_us;
+            if (wifi_online) {
+                net_get_status(&wifi);
+            }
+        }
 
         sensor_reading_t sampled = {0};
         bool             sensor_polled = false;
-        int64_t          now_us = esp_timer_get_time();
-        if (now_us - last_sensor_us >= SENSOR_POLL_US) {
+        if (now_us - last_sensor_us >= poll_interval_us(CONFIG_POLL_SENSOR)) {
             last_sensor_us = now_us;
             (void)sensor_read(&sampled);
             device_mcp_publish_sensor(&sampled);
@@ -330,7 +364,7 @@ clock_task(void *arg)
         }
 
         battery_status_t sampled_battery = {0};
-        bool             sample_adc = (now_us - last_battery_adc_us >= BATTERY_ADC_US);
+        bool             sample_adc = (now_us - last_battery_adc_us >= poll_interval_us(CONFIG_POLL_BATTERY));
         (void)battery_read(&sampled_battery, sample_adc);
         if (sampled_battery.usb_present != last_usb || sampled_battery.charging != last_charging) {
             last_usb = sampled_battery.usb_present;
@@ -363,6 +397,7 @@ clock_task(void *arg)
 
         app->battery = sampled_battery;
         bool            battery_changed = ui_update_battery(&app->battery);
+        bool            wifi_changed = wifi_polled && ui_update_wifi(wifi.connected, wifi.rssi);
         bool            voice_changed = ui_update_voice(&feedback);
         bool            clock_changed = ui_update_clock();
         bool            alert_changed = update_weather_alerts(app);
@@ -377,7 +412,8 @@ clock_task(void *arg)
         }
 
         if (!switched
-            && (clock_changed || voice_changed || status_changed || sensor_changed || battery_changed || alert_changed))
+            && (clock_changed || voice_changed || status_changed || sensor_changed || battery_changed || wifi_changed
+                || alert_changed))
         {
             epd_refresh();
         }
@@ -574,6 +610,22 @@ start_voice(void)
     started = true;
 }
 
+static bool
+wait_weather_refresh(struct app_state *app, int64_t fetched_us)
+{
+    // Recheck the configured deadline without adding another timer or event source.
+    for (;;) {
+        int64_t remaining_us = fetched_us + poll_interval_us(CONFIG_POLL_WEATHER) - esp_timer_get_time();
+        if (remaining_us <= 0) {
+            return false;
+        }
+        unsigned wait_ms = remaining_us > 1000000 ? 1000 : (unsigned)((remaining_us + 999) / 1000);
+        if (wait_serviced(wait_ms < portTICK_PERIOD_MS ? portTICK_PERIOD_MS : wait_ms, app)) {
+            return true;
+        }
+    }
+}
+
 static void
 run_weather_phase(struct app_state *app)
 {
@@ -599,7 +651,6 @@ run_weather_phase(struct app_state *app)
         return;
     }
 
-    unsigned wait_s = REFRESH_S;
     xSemaphoreTake(display_lock, portMAX_DELAY);
     if (updated) {
         net_apply_tz(app->w.utc_offset);
@@ -619,7 +670,6 @@ run_weather_phase(struct app_state *app)
 
         app->retrying = true;
         app->retry_delay = retry_seconds(++app->retry_attempt);
-        wait_s = app->retry_delay;
         app->status = UI_STATUS_RETRY;
         app->status_attempt = app->retry_attempt;
         ESP_LOGW(log_tag, "update failed, retry #%u in %us", app->retry_attempt, app->retry_delay);
@@ -633,7 +683,9 @@ run_weather_phase(struct app_state *app)
     voice_net_ready();
     present(app);
 
-    if (wait_serviced(wait_s * 1000u, app)) {
+    bool reset =
+        updated ? wait_weather_refresh(app, fetched.fetched_uptime_us) : wait_serviced(app->retry_delay * 1000u, app);
+    if (reset) {
         app->connect_attempt = 0;
         app->phase = APP_PHASE_CONNECT;
     }
@@ -680,7 +732,7 @@ app_main(void)
     init_voice_led();
     epd_init();
     ESP_ERROR_CHECK(config_init());
-    net_init();
+    net_init(on_ip_change);
 
     if (sensor_init() != ESP_OK) {
         ESP_LOGW(log_tag, "local sensor unavailable");

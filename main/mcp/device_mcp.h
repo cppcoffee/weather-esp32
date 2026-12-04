@@ -33,9 +33,9 @@ typedef enum {
 // Implemented by the app. Accepts page work without drawing or waiting.
 bool app_queue_display_page(device_page_t page);
 
-// Register the device data and controls. The engine owns tools after
-// success; the caller must destroy the engine if registration fails partway
-// through.
-esp_err_t device_mcp_register(esp_mcp_t *mcp);
+// Create an engine with all device tools registered. On success, the caller
+// owns the engine and must destroy it after its transport is stopped. On error,
+// out is unchanged.
+esp_err_t device_mcp_create(esp_mcp_t **out);
 
 #endif

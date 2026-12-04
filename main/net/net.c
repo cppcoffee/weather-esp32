@@ -17,6 +17,7 @@
 static const char        *log_tag = "net";
 static EventGroupHandle_t sta_events; // 仅 GOT_IP；配网握手由 portal_web.c 管理
 static esp_timer_handle_t reconnect_timer;
+static void (*ip_changed)(bool ready);
 // The default event loop owns the retry state and all connection attempts.
 static bool     sta_active;
 static unsigned quick_retries;
@@ -102,6 +103,21 @@ net_request_reconnect(void)
 }
 
 static void
+set_ip_ready(bool ready)
+{
+    bool was_ready = net_has_ip();
+    if (ready) {
+        xEventGroupSetBits(sta_events, GOT_IP);
+    } else {
+        xEventGroupClearBits(sta_events, GOT_IP);
+    }
+    voice_net_set_connected(ready);
+    if (ip_changed && (ready || was_ready)) {
+        ip_changed(ready);
+    }
+}
+
+static void
 on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -125,8 +141,7 @@ on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             connect_sta();
         }
     } else if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_DISCONNECTED || id == WIFI_EVENT_STA_STOP)) {
-        xEventGroupClearBits(sta_events, GOT_IP);
-        voice_net_set_connected(false);
+        set_ip_ready(false);
         if (id == WIFI_EVENT_STA_STOP) {
             sta_active = false;
             reset_reconnect();
@@ -141,15 +156,15 @@ on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP && sta_active && sta_mode()) {
         reset_reconnect();
         net_time_start();
-        xEventGroupSetBits(sta_events, GOT_IP);
-        voice_net_set_connected(true);
+        set_ip_ready(true);
         save_channel();
     }
 }
 
 void
-net_init(void)
+net_init(void (*on_ip_change)(bool ready))
 {
+    ip_changed = on_ip_change;
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();

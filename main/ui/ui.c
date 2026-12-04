@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "config.h"
 #include "epd.h"
 #include "esp_timer.h"
 #include "font_icons.h"
@@ -28,7 +29,11 @@
 #define HOUR_COL_W  28
 #define HOUR_GRID_X ((PANEL_H - HOUR_COLS * HOUR_COL_W) / 2)
 
-#define CLOCK_LEFT    230
+#define WIFI_X        251
+#define WIFI_Y        5
+#define WIFI_W        15
+#define CLOCK_RIGHT   (WIFI_X - 3)
+#define CLOCK_LEFT    (CLOCK_RIGHT - 31) // Four 7px digits and the 3px colon.
 #define BATTERY_X     269
 #define BATTERY_Y     6
 #define BATTERY_W     19
@@ -48,6 +53,8 @@ static struct {
     bool charging;
     bool valid;
 } battery_display;
+
+static unsigned wifi_level;
 
 static struct {
     char temp[24];
@@ -337,6 +344,8 @@ selected_status(char *buf, size_t size)
             return "等待回答";
         case VOICE_STATE_SPEAKING:
             return "正在说话";
+        case VOICE_STATE_MUSIC:
+            return "音乐播放";
         default:
             break;
         }
@@ -551,6 +560,47 @@ ui_update_battery(const battery_status_t *battery)
     return true;
 }
 
+static void
+draw_wifi(void)
+{
+    // Three nested arcs and a dot, top to bottom.
+    static const uint16_t rows[] = {
+        0x07f0, 0x1ffc, 0x380e, 0x6003, 0x03e0, 0x0ff8, 0x0c18, 0x01c0, 0x03e0, 0x0000, 0x0080, 0x01c0,
+    };
+    static const unsigned first_row[] = {0, 7, 4, 0};
+    unsigned              end = wifi_level ? sizeof(rows) / sizeof(rows[0]) : 4;
+    epd_fill_rect(WIFI_X, 0, WIFI_W, 22, EPD_WHITE);
+    for (unsigned row = first_row[wifi_level]; row < end; ++row) {
+        for (unsigned col = 0; col < WIFI_W; ++col) {
+            if (rows[row] & (1u << (WIFI_W - 1 - col))) {
+                epd_pixel(WIFI_X + col, WIFI_Y + row, EPD_BLACK);
+            }
+        }
+    }
+    if (!wifi_level) {
+        // Keep the outer arc and replace the signal with a disconnected mark.
+        for (int i = 0; i < 5; ++i) {
+            epd_pixel(WIFI_X + 5 + i, WIFI_Y + 7 + i, EPD_BLACK);
+            epd_pixel(WIFI_X + 9 - i, WIFI_Y + 7 + i, EPD_BLACK);
+        }
+    }
+}
+
+bool
+ui_update_wifi(bool connected, int rssi)
+{
+    unsigned level = !connected ? 0 : (rssi >= -60 ? 3 : (rssi >= -72 ? 2 : 1));
+    if (level == wifi_level) {
+        return false;
+    }
+    wifi_level = level;
+    if (!clock_display.visible) {
+        return false;
+    }
+    draw_wifi();
+    return true;
+}
+
 static bool
 render_clock(time_t now)
 {
@@ -564,8 +614,8 @@ render_clock(time_t now)
     if (strcmp(buf, clock_display.text) == 0) {
         return false;
     }
-    epd_fill_rect(CLOCK_LEFT, 0, BATTERY_X - CLOCK_LEFT, 22, EPD_WHITE);
-    epd_text(BATTERY_X - 5 - epd_text_w(&font_clock, buf), 16, &font_clock, buf);
+    epd_fill_rect(CLOCK_LEFT, 0, CLOCK_RIGHT - CLOCK_LEFT, 22, EPD_WHITE);
+    epd_text(CLOCK_RIGHT - epd_text_w(&font_clock, buf), 16, &font_clock, buf);
     memcpy(clock_display.text, buf, sizeof(clock_display.text));
     return true;
 }
@@ -575,7 +625,8 @@ update_forecast_date(time_t now)
 {
     forecast_display.first_is_today = false;
     forecast_display.stale =
-        forecast_display.stamp_set && forecast_is_stale(forecast_display.stamp, esp_timer_get_time());
+        forecast_display.stamp_set
+        && forecast_is_stale(forecast_display.stamp, esp_timer_get_time(), config_poll_interval(CONFIG_POLL_WEATHER));
     struct tm local;
     char      today[11];
     if (clock_display.local_time && forecast_display.first_date[0] && clock_is_known(now) && local_time_tm(now, &local)
@@ -593,16 +644,22 @@ render_header(void)
     epd_fill_rect(0, 0, EPD_W, 22, EPD_WHITE);
     if (status_display.voice_known && status_display.voice.state == VOICE_STATE_ACTIVATION) {
         epd_text(8, 16, &font_mid, "激活");
+        const char   *code = status_display.voice.activation_code;
         const aafont *font = &font_mid;
-        if (epd_text_w(font, status_display.voice.activation_code) > CLOCK_LEFT - 52) {
+        int           x = 52;
+        if (epd_text_w(font, code) > CLOCK_LEFT - x) {
             font = &font_small;
+            int width = epd_text_w(font, code);
+            if (x + width > CLOCK_LEFT) {
+                x = CLOCK_LEFT - width;
+            }
         }
-        epd_text(52, 16, font, status_display.voice.activation_code);
+        epd_text(x, 16, font, code);
     } else if (weather_header.retrying) {
         epd_text(8, 16, &font_mid, weather_header.retry_title);
     } else {
         draw_city(weather_header.city);
-        text_center(174, 16, &font_mid,
+        text_center(164, 16, &font_mid,
                     (forecast_display.stale || (forecast_display.daily_page && !forecast_display.first_is_today))
                         ? "预报待更新"
                         : weather_header.label);
@@ -610,6 +667,7 @@ render_header(void)
     clock_display.visible = true;
     clock_display.text[0] = '\0';
     (void)render_clock(time(NULL));
+    draw_wifi();
     draw_battery();
 }
 

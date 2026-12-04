@@ -466,10 +466,11 @@ weather_hour_index(const weather_hour_t hours[WEATHER_HOURS], int utc_offset, ti
 }
 
 bool
-weather_rain_alert(const weather_t *w, forecast_stamp_t stamp, unsigned threshold, time_t now, int64_t uptime_us)
+weather_rain_alert(const weather_t *w, forecast_stamp_t stamp, unsigned threshold, time_t now, int64_t uptime_us,
+                   uint32_t refresh_seconds)
 {
     if (!w || !w->ok || !w->tz_known || !threshold || threshold > 100 || now < stamp.fetched_at
-        || forecast_is_stale(stamp, uptime_us))
+        || forecast_is_stale(stamp, uptime_us, refresh_seconds))
     {
         return false;
     }

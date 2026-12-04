@@ -3,8 +3,9 @@
 
 #include <stdbool.h>
 
-// Wi-Fi station lifecycle and stored credentials (net.c)
-void net_init(void);                        // NVS + netif + wifi 事件
+// Wi-Fi station lifecycle and stored credentials (net.c).
+// The optional callback runs on the event loop when IP is obtained or lost; it must not block.
+void net_init(void (*on_ip_change)(bool ready));
 bool net_try_stored(int timeout_ms);        // 用 NVS 里的凭据连 WiFi
 bool net_has_stored(void);                  // NVS 里是否已有 WiFi 凭据
 bool net_has_ip(void);                      // STA 已取得 IP

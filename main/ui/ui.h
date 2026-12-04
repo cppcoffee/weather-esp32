@@ -69,6 +69,8 @@ bool ui_update_sensor(const sensor_reading_t *sensor);
 // Update the battery snapshot and redraw the top-right battery icon if visible
 // and the displayed bars or charging state changed.
 bool ui_update_battery(const battery_status_t *battery);
+// Update the Wi-Fi icon only when its displayed RSSI level changes.
+bool ui_update_wifi(bool connected, int rssi);
 // Replace only the title; attempt is the next retry number (1 after the first
 // failure).
 void ui_draw_retry(unsigned attempt, unsigned retry_seconds);
