@@ -50,8 +50,8 @@ valid_humidity(float h)
     return isfinite(h) && h >= 0.0f && h <= 100.0f;
 }
 
-static bool
-valid_pressure(float p)
+bool
+sensor_pressure_valid(float p)
 {
     return isfinite(p) && p >= 300.0f && p <= 1100.0f;
 }
@@ -136,7 +136,7 @@ sensor_read(sensor_reading_t *out)
     // Prefer AHT20 for temperature/humidity on the combo module.
     float temp = aht_ok && valid_temp(aht_t) ? aht_t : (bmp_ok && valid_temp(bmp_t) ? bmp_t : NAN);
     float hum = aht_ok && valid_humidity(aht_h) ? aht_h : NAN;
-    float pres = bmp_ok && valid_pressure(bmp_p_hpa) ? bmp_p_hpa : NAN;
+    float pres = bmp_ok && sensor_pressure_valid(bmp_p_hpa) ? bmp_p_hpa : NAN;
 
     if (!isfinite(temp) && !isfinite(hum) && !isfinite(pres)) {
         return false;

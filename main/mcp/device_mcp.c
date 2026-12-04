@@ -5,19 +5,29 @@
 
 #include "esp_mcp_engine.h"
 
-enum tool_arg {
-    TOOL_NO_ARG,
-    TOOL_VOLUME_ARG,
-    TOOL_PAGE_ARG,
-    TOOL_PLAY_MUSIC,
-    TOOL_POLL_INTERVAL,
+enum tool_property_kind {
+    PROPERTY_STRING,
+    PROPERTY_INTEGER,
+    PROPERTY_STRING_DEFAULT,
+    PROPERTY_INTEGER_RANGE,
 };
 
+struct tool_property_spec {
+    const char             *name;
+    enum tool_property_kind kind;
+    int                     min_value;     // PROPERTY_INTEGER_RANGE
+    int                     max_value;     // PROPERTY_INTEGER_RANGE
+    const char             *default_value; // PROPERTY_STRING_DEFAULT
+};
+
+// read_only and idempotent are published as the MCP readOnlyHint and idempotentHint annotations.
 struct device_tool_spec {
-    const char                *name;
-    const char                *description;
-    esp_mcp_tool_callback_ex_t callback;
-    enum tool_arg              arg;
+    const char                      *name;
+    const char                      *description;
+    esp_mcp_tool_callback_ex_t       callback;
+    bool                             read_only;
+    bool                             idempotent;
+    const struct tool_property_spec *properties; // NULL or terminated by an empty name
 };
 
 esp_err_t
@@ -41,9 +51,25 @@ mcp_round2(double value)
     return round(value * 100.0) / 100.0;
 }
 
+static const struct tool_property_spec volume_properties[] = {
+    {.name = "volume", .kind = PROPERTY_INTEGER_RANGE, .min_value = 0, .max_value = 100},
+    {0},
+};
+
+static const struct tool_property_spec music_properties[] = {
+    {.name = "id", .kind = PROPERTY_STRING_DEFAULT, .default_value = ""},
+    {0},
+};
+
+static const struct tool_property_spec poll_interval_properties[] = {
+    {.name = "source", .kind = PROPERTY_STRING},
+    {.name = "seconds", .kind = PROPERTY_INTEGER},
+    {0},
+};
+
 static const struct device_tool_spec device_tools[] = {
     {"self.get_current_time", "Read device local time; synchronized=false means time is unavailable.",
-     mcp_tool_get_time, TOOL_NO_ARG},
+     mcp_tool_get_time, true, true, NULL},
     {"self.get_weather_forecast",
      "Read cached five-day/21-hour forecast plus current conditions, UV index, "
      "with the configured refresh_interval_seconds, "
@@ -53,44 +79,53 @@ static const struct device_tool_spec device_tools[] = {
      "order at fetch, each with local date "
      "(YYYY-MM-DD) and hour. A repeated local hour may appear twice near a "
      "clock change.",
-     mcp_tool_get_forecast, TOOL_NO_ARG},
+     mcp_tool_get_forecast, true, true, NULL},
     {"self.get_sensor_reading",
-     "Read device temperature, humidity, barometric pressure (hPa), "
-     "sensor_model, sampled_at, sample_age_seconds, "
-     "and up to 3h pressure trend; available=false means no valid reading.",
-     mcp_tool_get_sensor, TOOL_NO_ARG},
+     "Read device temperature, humidity, barometric pressure (hPa), sampled_at, "
+     "sample_age_seconds, and up to 3h pressure trend; available=false means no valid reading.",
+     mcp_tool_get_sensor, true, true, NULL},
     {"self.get_device_status",
      "Read battery percentage (estimated) and voltage, whether USB power is present and whether charging is active. "
      "Use for battery level or charging questions. In battery, available=false means percent/voltage are unavailable; "
      "power_status_available=false means USB/charging status is unknown. USB connected but not charging does not prove "
-     "the battery is full. Also returns speaker volume (0–100), read_at, display_page, uptime_seconds, sensor_model, "
-     "WiFi SSID/RSSI, free memory and poll_intervals_seconds for weather, sensor, wifi_rssi and battery.",
-     mcp_tool_get_device_status, TOOL_NO_ARG},
+     "the battery is full. Also returns speaker volume (0–100), sensor_model, WiFi SSID/RSSI and "
+     "poll_intervals_seconds for weather, sensor, wifi_rssi and battery.",
+     mcp_tool_get_device_status, true, true, NULL},
     {"self.audio_speaker.set_volume",
      "Set the speaker volume (integer 0–100). Returns volume and saved=true "
      "after applying and saving for reboot.",
-     mcp_tool_set_volume, TOOL_VOLUME_ARG},
-    {"self.display.set_page",
-     "Switch the device e-paper display. Required page: daily (five-day forecast), hourly (hourly forecast), or next "
-     "(toggle only when the user gives no target). Use only when asked to change what is displayed, not to answer a "
-     "weather question. queued=true means the display task accepted the request; queued=false means it was not queued.",
-     mcp_tool_set_display_page, TOOL_PAGE_ARG},
+     mcp_tool_set_volume, false, true, volume_properties},
     {"self.audio_speaker.play_music",
      "Queue one song or live radio station after this voice reply, only on an explicit playback request. For "
      "named, random or radio playback, call music_search first and pass its exact id; never invent an id. "
      "Omit id or use an empty id for sequential songs only. A later accepted request replaces the pending selection. "
      "queued=true means accepted, not playing; only the last accepted item plays.",
-     mcp_tool_queue_music, TOOL_PLAY_MUSIC},
+     mcp_tool_queue_music, false, false, music_properties},
     {"self.device.set_poll_interval",
      "Only when explicitly requested, set and persist one data collection interval. Required source and integer "
      "seconds: weather=300–21600, sensor=30–3600, wifi_rssi=10–600, battery=30–3600 (battery voltage only). "
      "Read current intervals with self.get_device_status. saved=true means applied and saved for reboot.",
-     mcp_tool_set_poll_interval, TOOL_POLL_INTERVAL},
+     mcp_tool_set_poll_interval, false, true, poll_interval_properties},
 };
 
 static esp_err_t
-add_property(esp_mcp_tool_t *tool, esp_mcp_property_t *property)
+add_property(esp_mcp_tool_t *tool, const struct tool_property_spec *spec)
 {
+    esp_mcp_property_t *property = NULL;
+    switch (spec->kind) {
+    case PROPERTY_STRING:
+        property = esp_mcp_property_create(spec->name, ESP_MCP_PROPERTY_TYPE_STRING);
+        break;
+    case PROPERTY_INTEGER:
+        property = esp_mcp_property_create(spec->name, ESP_MCP_PROPERTY_TYPE_INTEGER);
+        break;
+    case PROPERTY_STRING_DEFAULT:
+        property = esp_mcp_property_create_with_string(spec->name, spec->default_value);
+        break;
+    case PROPERTY_INTEGER_RANGE:
+        property = esp_mcp_property_create_with_range(spec->name, spec->min_value, spec->max_value);
+        break;
+    }
     if (!property) {
         return ESP_ERR_NO_MEM;
     }
@@ -113,29 +148,10 @@ register_tools(esp_mcp_t *mcp)
         char annotations[128];
         snprintf(annotations, sizeof(annotations),
                  "{\"readOnlyHint\":%s,\"destructiveHint\":false,\"idempotentHint\":%s,\"openWorldHint\":false}",
-                 spec->arg == TOOL_NO_ARG ? "true" : "false",
-                 (spec->arg == TOOL_PAGE_ARG || spec->arg == TOOL_PLAY_MUSIC) ? "false" : "true");
+                 spec->read_only ? "true" : "false", spec->idempotent ? "true" : "false");
         esp_err_t err = esp_mcp_tool_set_annotations_json(tool, annotations);
-        if (err == ESP_OK) {
-            switch (spec->arg) {
-            case TOOL_NO_ARG:
-                break;
-            case TOOL_VOLUME_ARG:
-                err = add_property(tool, esp_mcp_property_create_with_range("volume", 0, 100));
-                break;
-            case TOOL_PAGE_ARG:
-                err = add_property(tool, esp_mcp_property_create("page", ESP_MCP_PROPERTY_TYPE_STRING));
-                break;
-            case TOOL_PLAY_MUSIC:
-                err = add_property(tool, esp_mcp_property_create_with_string("id", ""));
-                break;
-            case TOOL_POLL_INTERVAL:
-                err = add_property(tool, esp_mcp_property_create("source", ESP_MCP_PROPERTY_TYPE_STRING));
-                if (err == ESP_OK) {
-                    err = add_property(tool, esp_mcp_property_create("seconds", ESP_MCP_PROPERTY_TYPE_INTEGER));
-                }
-                break;
-            }
+        for (const struct tool_property_spec *prop = spec->properties; err == ESP_OK && prop && prop->name; prop++) {
+            err = add_property(tool, prop);
         }
         if (err == ESP_OK) {
             err = esp_mcp_add_tool(mcp, tool);

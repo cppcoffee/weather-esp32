@@ -3,9 +3,10 @@
 #include <math.h>
 
 #include "esp_timer.h"
+#include "sensor.h"
 
-#define PRESSURE_WINDOW_US          (3LL * 3600 * 1000000)
-#define PRESSURE_MIN_SPAN_US        (30LL * 60 * 1000000)
+#define PRESSURE_WINDOW_US   (3LL * 3600 * 1000000)
+#define PRESSURE_MIN_SPAN_US (30LL * 60 * 1000000)
 
 esp_err_t
 mcp_tool_get_sensor(const esp_mcp_property_list_t *properties, esp_mcp_tool_result_t *result)
@@ -14,14 +15,11 @@ mcp_tool_get_sensor(const esp_mcp_property_list_t *properties, esp_mcp_tool_resu
     struct device_snapshot copy = mcp_snapshot();
     sensor_reading_t       sensor = copy.sensor.reading;
     int64_t                now_us = esp_timer_get_time();
-    bool available = sensor.valid && isfinite(sensor.temperature_c) && isfinite(sensor.humidity_percent)
-                     && sensor.humidity_percent >= 0 && sensor.humidity_percent <= 100;
-    bool pressure_ok =
-        available && isfinite(sensor.pressure_hpa) && sensor.pressure_hpa >= 300 && sensor.pressure_hpa <= 1100;
+    bool   available = sensor.valid && isfinite(sensor.temperature_c) && isfinite(sensor.humidity_percent)
+                       && sensor.humidity_percent >= 0 && sensor.humidity_percent <= 100;
+    bool   pressure_ok = available && sensor_pressure_valid(sensor.pressure_hpa);
     cJSON *json = cJSON_CreateObject();
-    bool   ok = json && cJSON_AddBoolToObject(json, "available", available)
-              && cJSON_AddStringToObject(json, "source", "local_sensor")
-              && cJSON_AddStringToObject(json, "sensor_model", copy.sensor_model[0] ? copy.sensor_model : "unknown");
+    bool   ok = json && cJSON_AddBoolToObject(json, "available", available);
     if (ok && available) {
         int     offset = mcp_timezone_known(&copy.weather) ? copy.weather.utc_offset : 0;
         int64_t elapsed_us = now_us - copy.sensor.sampled_uptime_us;

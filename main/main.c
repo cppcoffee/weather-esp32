@@ -147,8 +147,6 @@ init_voice_led(void)
 enum app_button {
     APP_BUTTON_TAP,
     APP_BUTTON_HOLD,
-    APP_PAGE_DAILY,
-    APP_PAGE_HOURLY,
 };
 
 static bool
@@ -164,21 +162,6 @@ enqueue_button(enum app_button event)
     }
     notify_clock_task(CLOCK_WAKE);
     return true;
-}
-
-bool
-app_queue_display_page(device_page_t page)
-{
-    switch (page) {
-    case DEVICE_PAGE_DAILY:
-        return enqueue_button(APP_PAGE_DAILY);
-    case DEVICE_PAGE_HOURLY:
-        return enqueue_button(APP_PAGE_HOURLY);
-    case DEVICE_PAGE_NEXT:
-        return enqueue_button(APP_BUTTON_TAP);
-    default:
-        return false;
-    }
 }
 
 static void
@@ -263,9 +246,6 @@ draw_page(const struct app_state *app)
     }
     ui_draw_status(app->status, app->status_attempt);
     update_weather_alerts(app);
-    const char *page =
-        app->have_weather ? (app->view == VIEW_HOURLY ? "hourly" : "daily") : (app->retrying ? "retry" : "placeholder");
-    device_mcp_publish_display_page(page);
 }
 
 // Show the current action before a blocking step, so the footer says what the
@@ -283,19 +263,12 @@ set_status(struct app_state *app, ui_status_t status, unsigned attempt, bool sho
     xSemaphoreGive(display_lock);
 }
 
-static bool
-switch_page(struct app_state *app, enum app_button event)
+static void
+switch_page(struct app_state *app)
 {
-    enum app_view target = event == APP_PAGE_DAILY    ? VIEW_DAILY
-                           : event == APP_PAGE_HOURLY ? VIEW_HOURLY
-                                                      : (app->view == VIEW_DAILY ? VIEW_HOURLY : VIEW_DAILY);
-    if (target == app->view) {
-        return false;
-    }
-    app->view = target;
+    app->view = app->view == VIEW_DAILY ? VIEW_HOURLY : VIEW_DAILY;
     draw_page(app);
     epd_refresh_page_switch();
-    return true;
 }
 
 static void
@@ -407,7 +380,8 @@ clock_task(void *arg)
             if (event == APP_BUTTON_HOLD) {
                 app->deferred_hold = true;
             } else {
-                switched = switch_page(app, event);
+                switch_page(app);
+                switched = true;
             }
         }
 
@@ -427,7 +401,6 @@ show_portal(void)
 {
     xSemaphoreTake(display_lock, portMAX_DELAY);
     ui_draw_portal_hint();
-    device_mcp_publish_display_page("portal");
     epd_refresh();
     xSemaphoreGive(display_lock);
 }
@@ -474,7 +447,6 @@ handle_button_event(struct app_state *app, enum app_button event)
         app->status = UI_STATUS_CONNECTING;
         app->status_attempt = 0;
         ui_draw_resetting();
-        device_mcp_publish_display_page("resetting");
         epd_refresh();
         xSemaphoreGive(display_lock);
         net_forget_creds();
@@ -484,10 +456,8 @@ handle_button_event(struct app_state *app, enum app_button event)
         return true;
 
     case APP_BUTTON_TAP:
-    case APP_PAGE_DAILY:
-    case APP_PAGE_HOURLY:
         xSemaphoreTake(display_lock, portMAX_DELAY);
-        switch_page(app, event);
+        switch_page(app);
         xSemaphoreGive(display_lock);
         return false;
 
@@ -588,7 +558,6 @@ run_connect_phase(struct app_state *app)
     app->status = UI_STATUS_RETRY;
     app->status_attempt = app->connect_attempt;
     ui_draw_retry(app->connect_attempt, delay_s);
-    device_mcp_publish_display_page("retry");
     ui_draw_status(app->status, app->status_attempt);
     epd_refresh();
     xSemaphoreGive(display_lock);

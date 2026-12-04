@@ -23,6 +23,10 @@ esp_err_t sensor_init(void);
 // fields=NAN).
 bool sensor_read(sensor_reading_t *out);
 
+// Plausibility band for barometric pressure. sensor_read() reports pressure_hpa
+// as NAN outside it; use it to re-check a stored reading with the same rule.
+bool sensor_pressure_valid(float pressure_hpa);
+
 // Short human-readable summary of initialized chip(s) or "none".
 const char *sensor_name(void);
 

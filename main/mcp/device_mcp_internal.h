@@ -28,7 +28,6 @@ struct device_snapshot {
     battery_status_t       battery;
     forecast_stamp_t       stamp;
     char                   sensor_model[32];
-    char                   display_page[16];
     struct pressure_point  pressure_history[PRESSURE_HISTORY_CAP];
     size_t                 pressure_count;
     size_t                 pressure_head;
@@ -45,7 +44,6 @@ esp_err_t mcp_tool_get_forecast(const esp_mcp_property_list_t *properties, esp_m
 esp_err_t mcp_tool_get_sensor(const esp_mcp_property_list_t *properties, esp_mcp_tool_result_t *result);
 esp_err_t mcp_tool_get_device_status(const esp_mcp_property_list_t *properties, esp_mcp_tool_result_t *result);
 esp_err_t mcp_tool_set_volume(const esp_mcp_property_list_t *properties, esp_mcp_tool_result_t *result);
-esp_err_t mcp_tool_set_display_page(const esp_mcp_property_list_t *properties, esp_mcp_tool_result_t *result);
 esp_err_t mcp_tool_queue_music(const esp_mcp_property_list_t *properties, esp_mcp_tool_result_t *result);
 esp_err_t mcp_tool_set_poll_interval(const esp_mcp_property_list_t *properties, esp_mcp_tool_result_t *result);
 

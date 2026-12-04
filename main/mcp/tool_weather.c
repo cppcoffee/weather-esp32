@@ -60,15 +60,10 @@ mcp_tool_get_forecast(const esp_mcp_property_list_t *properties, esp_mcp_tool_re
     bool                   stale = forecast_is_stale(copy.stamp, uptime, refresh_seconds);
     cJSON                 *json = cJSON_CreateObject();
     bool                   ok = json && cJSON_AddBoolToObject(json, "available", copy.weather.ok)
-              && cJSON_AddStringToObject(json, "source", "Open-Meteo_cached_forecast")
-              && cJSON_AddBoolToObject(json, "retrying", copy.stamp.retrying);
+                                && cJSON_AddBoolToObject(json, "retrying", copy.stamp.retrying);
     if (!copy.weather.ok) {
         ok = ok && cJSON_AddStringToObject(json, "reason", "forecast_not_available");
         return mcp_send_json(result, json, ok);
-    }
-    double next_refresh = (double)refresh_seconds - age;
-    if (next_refresh < 0) {
-        next_refresh = 0;
     }
     ok = ok && cJSON_AddStringToObject(json, "city", copy.weather.city)
          && cJSON_AddNumberToObject(json, "utc_offset_seconds", copy.weather.utc_offset)
@@ -76,9 +71,7 @@ mcp_tool_get_forecast(const esp_mcp_property_list_t *properties, esp_mcp_tool_re
          && (fetched_at_known ? cJSON_AddNumberToObject(json, "fetched_at", (double)copy.stamp.fetched_at)
                               : cJSON_AddNullToObject(json, "fetched_at"))
          && cJSON_AddNumberToObject(json, "age", age) && cJSON_AddBoolToObject(json, "stale", stale)
-         && cJSON_AddNumberToObject(json, "refresh_interval_seconds", refresh_seconds)
-         && (!copy.stamp.retrying ? cJSON_AddNumberToObject(json, "next_refresh_in_seconds", next_refresh)
-                                  : cJSON_AddNullToObject(json, "next_refresh_in_seconds"));
+         && cJSON_AddNumberToObject(json, "refresh_interval_seconds", refresh_seconds);
     if (ok && copy.weather.current.valid) {
         cJSON *cur = cJSON_AddObjectToObject(json, "current");
         ok = cur && cJSON_AddNumberToObject(cur, "temperature_c", mcp_round2(copy.weather.current.temperature_c))

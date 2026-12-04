@@ -48,12 +48,9 @@ mcp_tool_get_time(const esp_mcp_property_list_t *properties, esp_mcp_tool_result
     char                   iso[40];
     bool                   synchronized = tz_known && format_local_time(iso, now, offset);
     cJSON                 *json = cJSON_CreateObject();
-    bool                   ok = json && cJSON_AddBoolToObject(json, "synchronized", synchronized)
-              && cJSON_AddStringToObject(json, "source", "device_clock_sntp")
-              && cJSON_AddBoolToObject(json, "timezone_known", tz_known);
+    bool                   ok = json && cJSON_AddBoolToObject(json, "synchronized", synchronized);
     if (ok && synchronized) {
-        ok = cJSON_AddStringToObject(json, "local_time", iso) && cJSON_AddNumberToObject(json, "unix_time", (double)now)
-             && cJSON_AddNumberToObject(json, "utc_offset_seconds", offset);
+        ok = cJSON_AddStringToObject(json, "local_time", iso);
     } else if (ok) {
         ok = cJSON_AddNullToObject(json, "local_time")
              && cJSON_AddStringToObject(json, "reason", tz_known ? "clock_not_synchronized" : "timezone_unknown");

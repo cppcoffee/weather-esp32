@@ -21,18 +21,6 @@ void device_mcp_publish_battery(const battery_status_t *battery);
 // Record the detected local sensor chip summary (e.g. "AHT20+BMP280").
 void device_mcp_set_sensor_model(const char *model);
 
-// Publish the current e-paper screen mode (e.g. "daily", "hourly", "portal").
-void device_mcp_publish_display_page(const char *page);
-
-typedef enum {
-    DEVICE_PAGE_DAILY,
-    DEVICE_PAGE_HOURLY,
-    DEVICE_PAGE_NEXT,
-} device_page_t;
-
-// Implemented by the app. Accepts page work without drawing or waiting.
-bool app_queue_display_page(device_page_t page);
-
 // Create an engine with all device tools registered. On success, the caller
 // owns the engine and must destroy it after its transport is stopped. On error,
 // out is unchanged.

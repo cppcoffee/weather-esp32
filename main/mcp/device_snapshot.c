@@ -1,11 +1,11 @@
 #include "device_mcp_internal.h"
 
-#include <math.h>
 #include <stdio.h>
 
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "net_time.h"
+#include "sensor.h"
 
 // Retain about three hours of trend history even if the sensor samples faster.
 #define PRESSURE_HISTORY_STEP_US (10LL * 60 * 1000000)
@@ -42,8 +42,7 @@ device_mcp_publish_sensor(const sensor_reading_t *sensor)
             sample.sampled_uptime_us = now_us;
         }
     }
-    bool pressure_ok = sensor && sensor->valid && isfinite(sensor->pressure_hpa) && sensor->pressure_hpa >= 300
-                       && sensor->pressure_hpa <= 1100;
+    bool pressure_ok = sensor && sensor->valid && sensor_pressure_valid(sensor->pressure_hpa);
     portENTER_CRITICAL(&snapshot_lock);
     published_snapshot.sensor = sample;
     if (pressure_ok) {
@@ -86,15 +85,6 @@ device_mcp_set_sensor_model(const char *model)
     portENTER_CRITICAL(&snapshot_lock);
     snprintf(published_snapshot.sensor_model, sizeof(published_snapshot.sensor_model), "%s",
              (model && model[0]) ? model : "none");
-    portEXIT_CRITICAL(&snapshot_lock);
-}
-
-void
-device_mcp_publish_display_page(const char *page)
-{
-    portENTER_CRITICAL(&snapshot_lock);
-    snprintf(published_snapshot.display_page, sizeof(published_snapshot.display_page), "%s",
-             (page && page[0]) ? page : "unknown");
     portEXIT_CRITICAL(&snapshot_lock);
 }
 
